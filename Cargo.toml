@@ -1,0 +1,8 @@
+[package]
+name = "hryuk"
+version = "0.1.0"
+edition = "2024"
+description = "High-level Ridiculous Yet Useful Language for Unhinged Knowledge"
+license = "MIT"
+
+[dependencies]
