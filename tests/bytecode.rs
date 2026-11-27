@@ -28,6 +28,135 @@ fn loops_break_and_continue_match_interpreter() {
 }
 
 #[test]
+fn indexed_array_assignment_matches_interpreter_and_vm() {
+    let source = "ЧЕЛ значения = [10, 20]\nзначения[1] = 42\nКРИК значения[1]";
+    assert_eq!(compare(source), ["42"]);
+}
+
+#[test]
+fn counted_for_loop_and_loop_control_match_interpreter() {
+    let source = "ЧЕЛ сумма = 0\nДЛЯ i ОТ 0 ДО 8\nЕСЛИ i == 2 ТОГДА\nПРОДОЛЖАЙ\nКОНЕЦ\nЕСЛИ i == 6 ТОГДА\nПРЕРВИ\nКОНЕЦ\nсумма = сумма + i\nКОНЕЦ\nКРИК сумма";
+    assert_eq!(compare(source), ["13"]);
+}
+
+#[test]
+fn counted_for_loop_evaluates_bound_once_and_uses_exclusive_end() {
+    let source = "ЧЕЛ calls = 0\nФУНКЦИЯ предел()\ncalls = calls + 1\nВЕРНИ 3\nКОНЕЦ\nДЛЯ i ОТ 1 ДО предел()\nКРИК i\nКОНЕЦ\nКРИК calls";
+    assert_eq!(compare(source), ["1", "2", "1"]);
+}
+
+#[test]
+fn foreach_array_loop_matches_interpreter_and_loop_control() {
+    let source = "ЧЕЛ значения = [10, 20, 30, 40]\nЧЕЛ сумма = 0\nДЛЯ КАЖДОГО значение В значения\nЕСЛИ значение == 20 ТОГДА\nПРОДОЛЖАЙ\nКОНЕЦ\nЕСЛИ значение == 40 ТОГДА\nПРЕРВИ\nКОНЕЦ\nсумма = сумма + значение\nКОНЕЦ\nКРИК сумма";
+    assert_eq!(compare(source), ["40"]);
+}
+
+#[test]
+fn foreach_evaluates_array_once_and_keeps_initial_length() {
+    let source = "ЧЕЛ вызовы = 0\nЧЕЛ значения = [1, 2]\nФУНКЦИЯ получить()\nвызовы = вызовы + 1\nВЕРНИ значения\nКОНЕЦ\nДЛЯ КАЖДОГО значение В получить()\nКРИК значение\nДобавить(значения, 99)\nКОНЕЦ\nКРИК вызовы\nКРИК Длина(значения)";
+    assert_eq!(compare(source), ["1", "2", "1", "4"]);
+}
+
+#[test]
+fn foreach_observes_replaced_array_elements() {
+    let source = "ЧЕЛ значения = [1, 2]\nДЛЯ КАЖДОГО значение В значения\nЕСЛИ значение == 1 ТОГДА\nзначения[1] = 7\nКОНЕЦ\nКРИК значение\nКОНЕЦ";
+    assert_eq!(compare(source), ["1", "7"]);
+}
+
+#[test]
+fn string_standard_library_matches_interpreter_and_vm() {
+    let source = "ЧЕЛ части = Разделить(\"ХРЮК язык\", \" \")\nКРИК Объединить(части, \"-\")\nКРИК Заменить(\"Хрюк\", \"юк\", \"УР\")\nКРИК Найти(\"абвгд\", \"г\")\nКРИК Содержит(\"компилятор\", \"пил\")\nКРИК НачинаетсяС(\"ХРЮК\", \"ХР\")\nКРИК ЗаканчиваетсяНа(\"ХРЮК\", \"ЮК\")\nКРИК ВерхнийРегистр(\"хрюк\")\nКРИК НижнийРегистр(\"ЯЗЫК\")\nКРИК Обрезать(\"  слово  \")";
+    assert_eq!(
+        compare(source),
+        [
+            "ХРЮК-язык",
+            "ХрУР",
+            "3",
+            "ИСТИНА",
+            "ИСТИНА",
+            "ИСТИНА",
+            "ХРЮК",
+            "язык",
+            "слово"
+        ]
+    );
+}
+
+#[test]
+fn file_standard_library_matches_interpreter_and_vm() {
+    let path = std::env::temp_dir().join(format!(
+        "hryuk-stdlib-{}-{}.txt",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let path = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('"', "\\\"");
+    let source = format!(
+        "ФайлЗаписать(\"{path}\", \"HR\")\nФайлДобавить(\"{path}\", \"YUK\")\nКРИК ФайлСуществует(\"{path}\")\nКРИК ФайлЧитать(\"{path}\")\nФайлУдалить(\"{path}\")\nКРИК ФайлСуществует(\"{path}\")"
+    );
+    assert_eq!(compare(&source), ["ИСТИНА", "HRYUK", "ЛОЖЬ"]);
+}
+
+#[test]
+fn vm_console_prompts_for_input_and_streams_output() {
+    use std::{
+        sync::{Arc, atomic::AtomicBool, mpsc},
+        thread,
+        time::Duration,
+    };
+
+    let ast = Parser::new(Lexer::tokenize("КРИК Ввод(\"Имя?\")").unwrap())
+        .parse()
+        .unwrap();
+    let bytecode = Compiler::compile(&ast).unwrap();
+    let (prompt_tx, prompt_rx) = mpsc::channel();
+    let (answer_tx, answer_rx) = mpsc::channel();
+    let (output_tx, output_rx) = mpsc::channel();
+    let vm_thread = thread::spawn(move || {
+        Vm::new(bytecode).run_with_console(
+            prompt_tx,
+            answer_rx,
+            output_tx,
+            Arc::new(AtomicBool::new(false)),
+        )
+    });
+
+    assert_eq!(
+        prompt_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+        "Имя?"
+    );
+    answer_tx.send("Вася".into()).unwrap();
+    assert_eq!(
+        output_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+        "Вася"
+    );
+    assert_eq!(vm_thread.join().unwrap().unwrap(), ["Вася"]);
+}
+
+#[test]
+fn vm_console_can_cancel_a_running_loop() {
+    use std::sync::{Arc, atomic::AtomicBool, mpsc};
+
+    let ast = Parser::new(Lexer::tokenize("ПОКА ИСТИНА\nКОНЕЦ").unwrap())
+        .parse()
+        .unwrap();
+    let bytecode = Compiler::compile(&ast).unwrap();
+    let (prompt_tx, _prompt_rx) = mpsc::channel();
+    let (_answer_tx, answer_rx) = mpsc::channel();
+    let (output_tx, _output_rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(true));
+    let error = Vm::new(bytecode)
+        .run_with_console(prompt_tx, answer_rx, output_tx, cancel)
+        .unwrap_err();
+    assert_eq!(error.message, "Выполнение остановлено пользователем");
+}
+
+#[test]
 fn recursion_arrays_and_returned_closures_match_interpreter() {
     let source = "ФУНКЦИЯ факториал(n)\nЕСЛИ n <= 1 ТОГДА\nВЕРНИ 1\nКОНЕЦ\nВЕРНИ n * факториал(n - 1)\nКОНЕЦ\nФУНКЦИЯ создать()\nЧЕЛ число = 0\nФУНКЦИЯ следующий()\nчисло = число + 1\nВЕРНИ число\nКОНЕЦ\nВЕРНИ следующий\nКОНЕЦ\nЧЕЛ счётчик = создать()\nЧЕЛ массив = [факториал(5)]\nДобавить(массив, счётчик())\nДобавить(массив, счётчик())\nКРИК массив[0]\nКРИК массив[1]\nКРИК массив[2]";
     assert_eq!(compare(source), ["120", "1", "2"]);
@@ -66,6 +195,7 @@ fn bytecode_verifier_rejects_stack_underflow_and_inconsistent_joins() {
         column: 1,
         start: 0,
         end: 0,
+        source: None,
     };
     let make = |constants, code| Bytecode {
         functions: vec![FunctionCode {
@@ -106,6 +236,13 @@ fn bytecode_verifier_rejects_stack_underflow_and_inconsistent_joins() {
         Bytecode::from_bytes(&unclosed_scope.to_bytes().unwrap())
             .unwrap_err()
             .contains("HALT оставляет открытую область")
+    );
+
+    let dead_underflow = make(vec![], vec![op(Op::Halt), op(Op::Pop), op(Op::Halt)]);
+    assert!(
+        Bytecode::from_bytes(&dead_underflow.to_bytes().unwrap())
+            .unwrap_err()
+            .contains("Недостаточно значений")
     );
 }
 

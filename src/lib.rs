@@ -1,6 +1,7 @@
 pub mod compiler;
 pub mod lexer;
 pub mod parser;
+pub mod project;
 pub mod runtime;
 pub mod semantic;
 pub mod token;

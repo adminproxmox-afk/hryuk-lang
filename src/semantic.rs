@@ -7,6 +7,7 @@ pub struct SemanticError {
     pub line: usize,
     pub column: usize,
     pub length: usize,
+    pub source: Option<std::path::PathBuf>,
 }
 impl fmt::Display for SemanticError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -20,6 +21,7 @@ pub struct Analyzer {
     scopes: Vec<Vec<String>>,
     loops: usize,
     functions: usize,
+    current_source: Option<std::path::PathBuf>,
 }
 impl Analyzer {
     pub fn analyze(statements: &[Stmt]) -> Result<(), SemanticError> {
@@ -35,6 +37,21 @@ impl Analyzer {
             "Ввод",
             "Добавить",
             "УдалитьПоследний",
+            "Содержит",
+            "НачинаетсяС",
+            "ЗаканчиваетсяНа",
+            "Разделить",
+            "Объединить",
+            "Заменить",
+            "Найти",
+            "ВерхнийРегистр",
+            "НижнийРегистр",
+            "Обрезать",
+            "ФайлЧитать",
+            "ФайлЗаписать",
+            "ФайлДобавить",
+            "ФайлСуществует",
+            "ФайлУдалить",
         ] {
             analyzer.declare(name);
         }
@@ -54,6 +71,14 @@ impl Analyzer {
         Ok(())
     }
     fn statement(&mut self, stmt: &Stmt) -> Result<(), SemanticError> {
+        let previous_source = self.current_source.clone();
+        self.current_source.clone_from(&stmt.source);
+        let result = self.statement_inner(stmt);
+        self.current_source = previous_source;
+        result
+    }
+
+    fn statement_inner(&mut self, stmt: &Stmt) -> Result<(), SemanticError> {
         let at = (stmt.line, stmt.column);
         match &stmt.kind {
             StmtKind::Print(x)
@@ -68,6 +93,11 @@ impl Analyzer {
             StmtKind::Assign(name, value) => {
                 self.expr(value, at)?;
                 self.require(name, at)?
+            }
+            StmtKind::AssignIndex(name, index, value) => {
+                self.expr(index, at)?;
+                self.expr(value, at)?;
+                self.require(name, at)?;
             }
             StmtKind::If {
                 condition,
@@ -88,6 +118,36 @@ impl Analyzer {
                 self.expr(condition, at)?;
                 self.loops += 1;
                 self.push_scope();
+                let r = self.block(body);
+                self.pop_scope();
+                self.loops -= 1;
+                r?;
+            }
+            StmtKind::For {
+                variable,
+                start,
+                end,
+                body,
+            } => {
+                self.expr(start, at)?;
+                self.expr(end, at)?;
+                self.loops += 1;
+                self.push_scope();
+                self.declare(variable);
+                let r = self.block(body);
+                self.pop_scope();
+                self.loops -= 1;
+                r?;
+            }
+            StmtKind::ForEach {
+                variable,
+                iterable,
+                body,
+            } => {
+                self.expr(iterable, at)?;
+                self.loops += 1;
+                self.push_scope();
+                self.declare(variable);
                 let r = self.block(body);
                 self.pop_scope();
                 self.loops -= 1;
@@ -134,6 +194,9 @@ impl Analyzer {
                 r?;
             }
             StmtKind::Break | StmtKind::Continue | StmtKind::EndProgram => {}
+            StmtKind::Import(_) => {
+                return Err(self.error("ИМПОРТ не был разрешён загрузчиком модулей", at));
+            }
         }
         Ok(())
     }
@@ -200,6 +263,7 @@ impl Analyzer {
             line: at.0,
             column: at.1,
             length: 1,
+            source: self.current_source.clone(),
         }
     }
 
@@ -209,6 +273,7 @@ impl Analyzer {
             line: at.0,
             column: at.1,
             length,
+            source: self.current_source.clone(),
         }
     }
 }

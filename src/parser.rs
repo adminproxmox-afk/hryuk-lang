@@ -43,6 +43,7 @@ pub struct Stmt {
     pub line: usize,
     pub column: usize,
     pub span: SourceSpan,
+    pub source: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +51,7 @@ pub enum StmtKind {
     Print(Expr),
     Let(String, Option<Expr>),
     Assign(String, Expr),
+    AssignIndex(String, Expr, Expr),
     If {
         condition: Expr,
         then_branch: Vec<Stmt>,
@@ -57,6 +59,17 @@ pub enum StmtKind {
     },
     While {
         condition: Expr,
+        body: Vec<Stmt>,
+    },
+    For {
+        variable: String,
+        start: Expr,
+        end: Expr,
+        body: Vec<Stmt>,
+    },
+    ForEach {
+        variable: String,
+        iterable: Expr,
         body: Vec<Stmt>,
     },
     Function {
@@ -75,6 +88,7 @@ pub enum StmtKind {
         handler: Vec<Stmt>,
     },
     EndProgram,
+    Import(String),
     Expression(Expr),
 }
 
@@ -144,6 +158,7 @@ impl Parser {
                 line: start.line,
                 column: start.column,
             },
+            source: None,
         })
     }
 
@@ -187,6 +202,35 @@ impl Parser {
             self.consume(&TokenKind::End, "Expected КОНЕЦ after ПОКА")?;
             return Ok(StmtKind::While { condition, body });
         }
+        if self.take(&TokenKind::For) {
+            if self.take(&TokenKind::Each) {
+                let variable = self.identifier("ДЛЯ КАЖДОГО ожидает имя элемента")?;
+                self.consume(&TokenKind::In, "ДЛЯ КАЖДОГО ожидает В перед массивом")?;
+                let iterable = self.expression()?;
+                self.require_line_end()?;
+                let body = self.block(&[TokenKind::End])?;
+                self.consume(&TokenKind::End, "Ожидался КОНЕЦ после ДЛЯ КАЖДОГО")?;
+                return Ok(StmtKind::ForEach {
+                    variable,
+                    iterable,
+                    body,
+                });
+            }
+            let variable = self.identifier("ДЛЯ ожидает имя счётчика")?;
+            self.consume(&TokenKind::From, "ДЛЯ ожидает ОТ после счётчика")?;
+            let start = self.expression()?;
+            self.consume(&TokenKind::To, "ДЛЯ ожидает ДО после начального значения")?;
+            let end = self.expression()?;
+            self.require_line_end()?;
+            let body = self.block(&[TokenKind::End])?;
+            self.consume(&TokenKind::End, "Ожидался КОНЕЦ после ДЛЯ")?;
+            return Ok(StmtKind::For {
+                variable,
+                start,
+                end,
+                body,
+            });
+        }
         if self.take(&TokenKind::Function) {
             let name = self.identifier("Expected function name")?;
             self.consume(&TokenKind::LeftParen, "Expected '(' after function name")?;
@@ -227,6 +271,13 @@ impl Parser {
         if self.take(&TokenKind::ProgramEnd) {
             return Ok(StmtKind::EndProgram);
         }
+        if self.take(&TokenKind::Import) {
+            let path = match self.advance().kind.clone() {
+                TokenKind::String(path) => path,
+                _ => return Err(self.error("ИМПОРТ ожидает путь в строке")),
+            };
+            return Ok(StmtKind::Import(path));
+        }
         if self.take(&TokenKind::Try) {
             self.require_line_end()?;
             let body = self.block(&[TokenKind::Catch, TokenKind::End])?;
@@ -241,11 +292,19 @@ impl Parser {
                 handler,
             });
         }
-        if matches!(self.peek().kind, TokenKind::Identifier(_)) && self.peek_next(&TokenKind::Equal)
-        {
+        if matches!(self.peek().kind, TokenKind::Identifier(_)) {
+            let saved = self.current;
             let name = self.identifier("Expected variable")?;
-            self.advance();
-            return Ok(StmtKind::Assign(name, self.expression()?));
+            if self.take(&TokenKind::LeftBracket) {
+                let index = self.expression()?;
+                self.consume(&TokenKind::RightBracket, "Expected ']' after index")?;
+                if self.take(&TokenKind::Equal) {
+                    return Ok(StmtKind::AssignIndex(name, index, self.expression()?));
+                }
+            } else if self.take(&TokenKind::Equal) {
+                return Ok(StmtKind::Assign(name, self.expression()?));
+            }
+            self.current = saved;
         }
         Ok(StmtKind::Expression(self.expression()?))
     }
@@ -474,11 +533,6 @@ impl Parser {
     }
     fn check(&self, k: &TokenKind) -> bool {
         std::mem::discriminant(&self.peek().kind) == std::mem::discriminant(k)
-    }
-    fn peek_next(&self, k: &TokenKind) -> bool {
-        self.tokens
-            .get(self.current + 1)
-            .is_some_and(|t| std::mem::discriminant(&t.kind) == std::mem::discriminant(k))
     }
     fn peek(&self) -> &Token {
         &self.tokens[self.current.min(self.tokens.len() - 1)]

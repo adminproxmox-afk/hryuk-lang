@@ -5,7 +5,7 @@ use crate::{
 use std::{collections::VecDeque, fmt};
 
 const MAGIC: &[u8; 4] = b"HRYK";
-const VERSION: u16 = 2;
+const VERSION: u16 = 4;
 const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
 const MAX_ITEMS: usize = 1_000_000;
 
@@ -35,6 +35,7 @@ pub struct LocatedOp {
     pub column: usize,
     pub start: usize,
     pub end: usize,
+    pub source: Option<std::path::PathBuf>,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
@@ -42,6 +43,7 @@ pub enum Op {
     Load(String),
     Define(String),
     Assign(String),
+    SetIndex(String),
     Pop,
     Print,
     Add,
@@ -80,10 +82,22 @@ pub struct CompileError {
     pub line: usize,
     pub column: usize,
     pub length: usize,
+    pub source: Option<std::path::PathBuf>,
 }
 impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at {}:{}", self.message, self.line, self.column)
+        if let Some(source) = &self.source {
+            write!(
+                f,
+                "{}:{}:{}: {}",
+                source.display(),
+                self.line,
+                self.column,
+                self.message
+            )
+        } else {
+            write!(f, "{} at {}:{}", self.message, self.line, self.column)
+        }
     }
 }
 impl std::error::Error for CompileError {}
@@ -95,9 +109,12 @@ pub struct Compiler {
     loops: Vec<(Vec<usize>, Vec<usize>)>,
     loop_try_depth: Vec<usize>,
     loop_scope_depth: Vec<usize>,
+    loop_continue_depth: Vec<usize>,
     try_depth: usize,
     scope_depth: usize,
     current_span: SourceSpan,
+    current_source: Option<std::path::PathBuf>,
+    hidden_counter: usize,
 }
 impl Compiler {
     pub fn compile(statements: &[Stmt]) -> Result<Bytecode, CompileError> {
@@ -106,6 +123,7 @@ impl Compiler {
             line: e.line,
             column: e.column,
             length: e.length,
+            source: e.source,
         })?;
         let mut compiler = Self::default();
         compiler.functions.push(FunctionCode {
@@ -149,6 +167,7 @@ impl Compiler {
             column: loc.1,
             start: self.current_span.start,
             end: self.current_span.end,
+            source: self.current_source.clone(),
         });
         index
     }
@@ -167,9 +186,12 @@ impl Compiler {
     }
     fn compile_stmt(&mut self, f: usize, s: &Stmt) -> Result<(), CompileError> {
         let previous = self.current_span;
+        let previous_source = self.current_source.clone();
         self.current_span = s.span;
+        self.current_source.clone_from(&s.source);
         let result = self.compile_stmt_inner(f, s);
         self.current_span = previous;
+        self.current_source = previous_source;
         result
     }
     fn compile_stmt_inner(&mut self, f: usize, s: &Stmt) -> Result<(), CompileError> {
@@ -190,6 +212,11 @@ impl Compiler {
             StmtKind::Assign(name, value) => {
                 self.compile_expr(f, value, loc)?;
                 self.emit(f, Op::Assign(name.clone()), loc);
+            }
+            StmtKind::AssignIndex(name, index, value) => {
+                self.compile_expr(f, index, loc)?;
+                self.compile_expr(f, value, loc)?;
+                self.emit(f, Op::SetIndex(name.clone()), loc);
             }
             StmtKind::Expression(expr) => {
                 self.compile_expr(f, expr, loc)?;
@@ -228,6 +255,7 @@ impl Compiler {
                 self.loops.push((Vec::new(), Vec::new()));
                 self.loop_try_depth.push(self.try_depth);
                 self.loop_scope_depth.push(scope_base);
+                self.loop_continue_depth.push(scope_base + 1);
                 self.compile_block(f, body)?;
                 let cleanup = self.functions[f].code.len();
                 self.scope_depth -= 1;
@@ -238,12 +266,124 @@ impl Compiler {
                 let (breaks, continues) = self.loops.pop().unwrap();
                 self.loop_try_depth.pop();
                 self.loop_scope_depth.pop();
+                self.loop_continue_depth.pop();
                 for jump in breaks {
                     self.patch(f, jump, end);
                 }
                 for jump in continues {
                     self.patch(f, jump, cleanup);
                 }
+            }
+            StmtKind::For {
+                variable,
+                start,
+                end: limit,
+                body,
+            } => {
+                let base_scope = self.scope_depth;
+                self.emit(f, Op::EnterScope, loc);
+                self.scope_depth += 1;
+                self.compile_expr(f, start, loc)?;
+                self.emit(f, Op::Define(variable.clone()), loc);
+                let hidden = format!("$hryuk_for_limit_{}", self.hidden_counter);
+                self.hidden_counter += 1;
+                self.compile_expr(f, limit, loc)?;
+                self.emit(f, Op::Define(hidden.clone()), loc);
+                let loop_start = self.functions[f].code.len();
+                self.emit(f, Op::Load(variable.clone()), loc);
+                self.emit(f, Op::Load(hidden), loc);
+                self.emit(f, Op::Less, loc);
+                let done = self.emit(f, Op::JumpIfFalse(usize::MAX), loc);
+                self.emit(f, Op::EnterScope, loc);
+                self.scope_depth += 1;
+                self.loops.push((Vec::new(), Vec::new()));
+                self.loop_try_depth.push(self.try_depth);
+                self.loop_scope_depth.push(base_scope);
+                self.loop_continue_depth.push(base_scope + 2);
+                self.compile_block(f, body)?;
+                let cleanup = self.functions[f].code.len();
+                self.scope_depth -= 1;
+                self.emit(f, Op::ExitScope, loc);
+                self.emit(f, Op::Load(variable.clone()), loc);
+                self.emit_constant(f, Constant::Number(1.0), loc);
+                self.emit(f, Op::Add, loc);
+                self.emit(f, Op::Assign(variable.clone()), loc);
+                self.emit(f, Op::Jump(loop_start), loc);
+                let loop_exit = self.functions[f].code.len();
+                self.patch(f, done, loop_exit);
+                let (breaks, continues) = self.loops.pop().unwrap();
+                self.loop_try_depth.pop();
+                self.loop_scope_depth.pop();
+                self.loop_continue_depth.pop();
+                for jump in breaks {
+                    self.patch(f, jump, loop_exit + 1);
+                }
+                for jump in continues {
+                    self.patch(f, jump, cleanup);
+                }
+                self.emit(f, Op::ExitScope, loc);
+                self.scope_depth -= 1;
+            }
+            StmtKind::ForEach {
+                variable,
+                iterable,
+                body,
+            } => {
+                let base_scope = self.scope_depth;
+                self.emit(f, Op::EnterScope, loc);
+                self.scope_depth += 1;
+                let array = format!("$hryuk_each_array_{}", self.hidden_counter);
+                let index = format!("$hryuk_each_index_{}", self.hidden_counter);
+                let length = format!("$hryuk_each_length_{}", self.hidden_counter);
+                self.hidden_counter += 1;
+                self.compile_expr(f, iterable, loc)?;
+                self.emit(f, Op::Define(array.clone()), loc);
+                self.emit_constant(f, Constant::Number(0.0), loc);
+                self.emit(f, Op::Define(index.clone()), loc);
+                self.emit(f, Op::Load("Длина".into()), loc);
+                self.emit(f, Op::Load(array.clone()), loc);
+                self.emit(f, Op::Call(1), loc);
+                self.emit(f, Op::Define(length.clone()), loc);
+                self.emit_constant(f, Constant::Null, loc);
+                self.emit(f, Op::Define(variable.clone()), loc);
+                let loop_start = self.functions[f].code.len();
+                self.emit(f, Op::Load(index.clone()), loc);
+                self.emit(f, Op::Load(length), loc);
+                self.emit(f, Op::Less, loc);
+                let done = self.emit(f, Op::JumpIfFalse(usize::MAX), loc);
+                self.emit(f, Op::Load(array.clone()), loc);
+                self.emit(f, Op::Load(index.clone()), loc);
+                self.emit(f, Op::GetIndex, loc);
+                self.emit(f, Op::Assign(variable.clone()), loc);
+                self.emit(f, Op::EnterScope, loc);
+                self.scope_depth += 1;
+                self.loops.push((Vec::new(), Vec::new()));
+                self.loop_try_depth.push(self.try_depth);
+                self.loop_scope_depth.push(base_scope);
+                self.loop_continue_depth.push(base_scope + 2);
+                self.compile_block(f, body)?;
+                let cleanup = self.functions[f].code.len();
+                self.scope_depth -= 1;
+                self.emit(f, Op::ExitScope, loc);
+                self.emit(f, Op::Load(index.clone()), loc);
+                self.emit_constant(f, Constant::Number(1.0), loc);
+                self.emit(f, Op::Add, loc);
+                self.emit(f, Op::Assign(index), loc);
+                self.emit(f, Op::Jump(loop_start), loc);
+                let loop_exit = self.functions[f].code.len();
+                self.patch(f, done, loop_exit);
+                let (breaks, continues) = self.loops.pop().unwrap();
+                self.loop_try_depth.pop();
+                self.loop_scope_depth.pop();
+                self.loop_continue_depth.pop();
+                for jump in breaks {
+                    self.patch(f, jump, loop_exit + 1);
+                }
+                for jump in continues {
+                    self.patch(f, jump, cleanup);
+                }
+                self.emit(f, Op::ExitScope, loc);
+                self.scope_depth -= 1;
             }
             StmtKind::Function { name, params, body } => {
                 let child = self.functions.len();
@@ -255,12 +395,14 @@ impl Compiler {
                 let outer_loops = std::mem::take(&mut self.loops);
                 let outer_loop_try_depth = std::mem::take(&mut self.loop_try_depth);
                 let outer_loop_scope_depth = std::mem::take(&mut self.loop_scope_depth);
+                let outer_loop_continue_depth = std::mem::take(&mut self.loop_continue_depth);
                 let outer_try_depth = std::mem::replace(&mut self.try_depth, 0);
                 let outer_scope_depth = std::mem::replace(&mut self.scope_depth, 0);
                 let result = self.compile_block(child, body);
                 self.loops = outer_loops;
                 self.loop_try_depth = outer_loop_try_depth;
                 self.loop_scope_depth = outer_loop_scope_depth;
+                self.loop_continue_depth = outer_loop_continue_depth;
                 self.try_depth = outer_try_depth;
                 self.scope_depth = outer_scope_depth;
                 result?;
@@ -296,7 +438,10 @@ impl Compiler {
                 }
                 let loop_scope_depth = *self.loop_scope_depth.last().unwrap_or(&self.scope_depth);
                 let target_scope = if matches!(&s.kind, StmtKind::Continue) {
-                    loop_scope_depth + 1
+                    *self
+                        .loop_continue_depth
+                        .last()
+                        .unwrap_or(&(loop_scope_depth + 1))
                 } else {
                     loop_scope_depth
                 };
@@ -324,6 +469,9 @@ impl Compiler {
             }
             StmtKind::EndProgram => {
                 self.emit(f, Op::Halt, loc);
+            }
+            StmtKind::Import(_) => {
+                return Err(self.error("ИМПОРТ не был разрешён загрузчиком модулей", loc));
             }
             StmtKind::Try {
                 body,
@@ -472,6 +620,7 @@ impl Compiler {
             line,
             column,
             length: 1,
+            source: self.current_source.clone(),
         }
     }
 }
@@ -498,6 +647,12 @@ impl Bytecode {
                 put_u32(&mut p, located.column as u32);
                 put_u32(&mut p, located.start as u32);
                 put_u32(&mut p, located.end as u32);
+                if let Some(source) = &located.source {
+                    p.push(1);
+                    put_string(&mut p, &source.to_string_lossy())?;
+                } else {
+                    p.push(0);
+                }
             }
         }
         if p.len() > MAX_PAYLOAD {
@@ -555,6 +710,11 @@ impl Bytecode {
                 let column = r.u32()? as usize;
                 let start = r.u32()? as usize;
                 let end = r.u32()? as usize;
+                let source = match r.u8()? {
+                    0 => None,
+                    1 => Some(std::path::PathBuf::from(r.string()?)),
+                    _ => return Err("Некорректный тег пути исходника".into()),
+                };
                 if start > end {
                     return Err("Обратный диапазон позиции инструкции".into());
                 }
@@ -564,6 +724,7 @@ impl Bytecode {
                     column,
                     start,
                     end,
+                    source,
                 });
             }
             functions.push(FunctionCode { name, params, code });
@@ -685,6 +846,17 @@ fn validate_flow(function: &FunctionCode) -> Result<(), String> {
                     }
                     successors.push(pc + 1);
                 }
+            }
+            Op::SetIndex(_) => {
+                require(2)?;
+                state.stack -= 2;
+                if pc + 1 >= function.code.len() {
+                    return Err(format!(
+                        "Запись в массив выходит за конец функции '{}'",
+                        function.name
+                    ));
+                }
+                successors.push(pc + 1);
             }
             Op::Add
             | Op::Sub
@@ -851,6 +1023,148 @@ fn validate_flow(function: &FunctionCode) -> Result<(), String> {
             enqueue(function, next, state.clone(), &mut states, &mut work)?;
         }
     }
+    validate_dead_stack(function, &states)
+}
+
+fn validate_dead_stack(
+    function: &FunctionCode,
+    reachable: &[Option<FlowState>],
+) -> Result<(), String> {
+    let len = function.code.len();
+    let is_dead = |pc: usize| reachable[pc].is_none();
+    let mut predecessors = vec![false; len];
+    for (pc, instruction) in function.code.iter().enumerate() {
+        if !is_dead(pc) {
+            continue;
+        }
+        let mut successors = Vec::new();
+        match &instruction.op {
+            Op::Jump(target) => successors.push(*target),
+            Op::JumpIfFalse(target) | Op::JumpIfTrue(target) => {
+                successors.push(*target);
+                if pc + 1 < len {
+                    successors.push(pc + 1);
+                }
+            }
+            Op::Return | Op::Halt | Op::Throw => {}
+            _ if pc + 1 < len => successors.push(pc + 1),
+            _ => {}
+        }
+        for next in successors {
+            if is_dead(next) {
+                predecessors[next] = true;
+            }
+        }
+    }
+    let mut heights = vec![None; len];
+    let mut work = VecDeque::new();
+    for root in (0..len).filter(|pc| is_dead(*pc) && !predecessors[*pc]) {
+        heights[root] = Some(0usize);
+        work.push_back(root);
+        drain_dead_stack(function, reachable, &mut heights, &mut work)?;
+    }
+    while let Some(root) = (0..len).find(|pc| is_dead(*pc) && heights[*pc].is_none()) {
+        heights[root] = Some(0);
+        work.push_back(root);
+        drain_dead_stack(function, reachable, &mut heights, &mut work)?;
+    }
+    Ok(())
+}
+
+fn drain_dead_stack(
+    function: &FunctionCode,
+    reachable: &[Option<FlowState>],
+    heights: &mut [Option<usize>],
+    work: &mut VecDeque<usize>,
+) -> Result<(), String> {
+    let len = function.code.len();
+    while let Some(pc) = work.pop_front() {
+        let mut height = heights[pc].expect("dead block has an input height");
+        let op = &function.code[pc].op;
+        let (required, delta) = match op {
+            Op::Constant(_) | Op::Load(_) | Op::Closure { .. } => (0, 1isize),
+            Op::Define(_) | Op::Assign(_) | Op::Pop | Op::Print | Op::Assert | Op::Throw => (1, -1),
+            Op::SetIndex(_) => (2, -2),
+            Op::Add
+            | Op::Sub
+            | Op::Mul
+            | Op::Div
+            | Op::Mod
+            | Op::Equal
+            | Op::NotEqual
+            | Op::Greater
+            | Op::GreaterEqual
+            | Op::Less
+            | Op::LessEqual
+            | Op::GetIndex => (2, -1),
+            Op::Negate | Op::Not => (1, 0),
+            Op::Jump(_) | Op::EnterScope | Op::ExitScope | Op::TryBegin { .. } | Op::TryEnd => {
+                (0, 0)
+            }
+            Op::JumpIfFalse(_) | Op::JumpIfTrue(_) => (1, -1),
+            Op::Call(args) => (args + 1, -(*args as isize)),
+            Op::MakeArray(count) => (*count, 1 - *count as isize),
+            Op::Return => (1, -1),
+            Op::Halt => (0, 0),
+        };
+        if height < required {
+            return Err(format!(
+                "Недостаточно значений в стеке функции '{}' перед недостижимой инструкцией {pc}",
+                function.name
+            ));
+        }
+        height = height
+            .checked_add_signed(delta)
+            .ok_or_else(|| format!("Переполнение стека функции '{}'", function.name))?;
+        if matches!(op, Op::Return) && height != 0 {
+            return Err(format!(
+                "Несбалансированный стек перед недостижимым RETURN в функции '{}'",
+                function.name
+            ));
+        }
+        if matches!(op, Op::Halt) && height != 0 {
+            return Err(format!(
+                "Несбалансированный стек перед недостижимым HALT в функции '{}'",
+                function.name
+            ));
+        }
+        let mut successors = Vec::new();
+        match op {
+            Op::Jump(target) => successors.push(*target),
+            Op::JumpIfFalse(target) | Op::JumpIfTrue(target) => {
+                successors.push(*target);
+                if pc + 1 < len {
+                    successors.push(pc + 1);
+                }
+            }
+            Op::Return | Op::Halt | Op::Throw => {}
+            _ if pc + 1 < len => successors.push(pc + 1),
+            _ => {
+                return Err(format!(
+                    "Недостижимый поток управления выходит за конец функции '{}'",
+                    function.name
+                ));
+            }
+        }
+        for next in successors {
+            if reachable[next].is_some() {
+                continue;
+            }
+            match heights[next] {
+                Some(previous) if previous != height => {
+                    return Err(format!(
+                        "Несогласованный стек перед инструкцией {next} функции '{}'",
+                        function.name
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    heights[next] = Some(height);
+                    work.push_back(next);
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -866,8 +1180,8 @@ fn enqueue(
     };
     match slot {
         Some(previous) if *previous != state => Err(format!(
-            "Несогласованный стек, область видимости или обработчики в функции '{}' перед инструкцией {pc}",
-            function.name
+            "Несогласованный стек, область видимости или обработчики в функции '{}' перед инструкцией {pc}: {:?} против {:?}",
+            function.name, previous, state
         )),
         Some(_) => Ok(()),
         None => {
@@ -892,8 +1206,15 @@ pub fn disassemble(bytecode: &Bytecode) -> String {
         ));
         for (pc, op) in f.code.iter().enumerate() {
             out.push_str(&format!(
-                "{pc:04} {:?} ; {}:{} [{}..{}]\n",
-                op.op, op.line, op.column, op.start, op.end
+                "{pc:04} {:?} ; {}:{} [{}..{}]{}\n",
+                op.op,
+                op.line,
+                op.column,
+                op.start,
+                op.end,
+                op.source
+                    .as_ref()
+                    .map_or_else(String::new, |path| format!(" ({})", path.display()))
             ));
         }
     }
@@ -949,6 +1270,10 @@ fn put_op(out: &mut Vec<u8>, op: &Op) -> Result<(), String> {
         Op::Assign(s) => {
             out.push(6);
             put_string(out, s)?
+        }
+        Op::SetIndex(s) => {
+            out.push(37);
+            put_string(out, s)?;
         }
         Op::Pop => out.push(7),
         Op::Print => out.push(8),
@@ -1077,6 +1402,7 @@ impl Reader<'_> {
                 name: self.string()?,
             },
             36 => Op::TryEnd,
+            37 => Op::SetIndex(self.string()?),
             _ => return Err("Неизвестная инструкция байткода".into()),
         })
     }

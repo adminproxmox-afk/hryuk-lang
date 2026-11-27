@@ -6,3 +6,7 @@ description = "High-level Ridiculous Yet Useful Language for Unhinged Knowledge"
 license = "MIT"
 
 [dependencies]
+
+[workspace]
+members = ["studio"]
+resolver = "3"

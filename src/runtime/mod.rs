@@ -4,10 +4,10 @@ use crate::{
 };
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     io::{self, Write},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -18,6 +18,7 @@ pub struct RuntimeError {
     pub column: usize,
     pub start: usize,
     pub end: usize,
+    pub source: Option<std::path::PathBuf>,
 }
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -92,16 +93,19 @@ pub struct Function {
 }
 #[derive(Clone)]
 struct Env(Rc<RefCell<Scope>>);
+type EnvironmentRegistry = Rc<RefCell<Vec<Weak<RefCell<Scope>>>>>;
 struct Scope {
     values: HashMap<String, Value>,
     parent: Option<Env>,
 }
 impl Env {
-    fn new(parent: Option<Env>) -> Self {
-        Self(Rc::new(RefCell::new(Scope {
+    fn new(parent: Option<Env>, registry: &EnvironmentRegistry) -> Self {
+        let scope = Rc::new(RefCell::new(Scope {
             values: HashMap::new(),
             parent,
-        })))
+        }));
+        registry.borrow_mut().push(Rc::downgrade(&scope));
+        Self(scope)
     }
     fn define(&self, n: String, v: Value) {
         self.0.borrow_mut().values.insert(n, v);
@@ -136,11 +140,13 @@ enum Flow {
 }
 pub struct Interpreter {
     globals: Env,
+    environments: EnvironmentRegistry,
     output: Vec<String>,
     steps: u64,
     current_line: usize,
     current_column: usize,
     current_span: crate::token::SourceSpan,
+    current_source: Option<std::path::PathBuf>,
     call_depth: usize,
 }
 impl Default for Interpreter {
@@ -150,7 +156,8 @@ impl Default for Interpreter {
 }
 impl Interpreter {
     pub fn new() -> Self {
-        let globals = Env::new(None);
+        let environments = Rc::new(RefCell::new(Vec::new()));
+        let globals = Env::new(None, &environments);
         for name in [
             "Длина",
             "Строка",
@@ -161,16 +168,33 @@ impl Interpreter {
             "Ввод",
             "Добавить",
             "УдалитьПоследний",
+            "Содержит",
+            "НачинаетсяС",
+            "ЗаканчиваетсяНа",
+            "Разделить",
+            "Объединить",
+            "Заменить",
+            "Найти",
+            "ВерхнийРегистр",
+            "НижнийРегистр",
+            "Обрезать",
+            "ФайлЧитать",
+            "ФайлЗаписать",
+            "ФайлДобавить",
+            "ФайлСуществует",
+            "ФайлУдалить",
         ] {
             globals.define(name.into(), Value::Builtin(name));
         }
         Self {
             globals,
+            environments,
             output: Vec::new(),
             steps: 0,
             current_line: 1,
             current_column: 1,
             current_span: crate::token::SourceSpan::default(),
+            current_source: None,
             call_depth: 0,
         }
     }
@@ -178,6 +202,7 @@ impl Interpreter {
         self.output.clear();
         self.steps = 0;
         let result = self.execute_block(statements, self.globals.clone(), false);
+        self.collect_unreachable_environments();
         match result {
             Ok(Flow::Normal | Flow::Stop) => Ok(self.output.clone()),
             Ok(Flow::Return(_)) => Err(self.err("ВЕРНИ вне функции")),
@@ -192,7 +217,11 @@ impl Interpreter {
         env: Env,
         scoped: bool,
     ) -> Result<Flow, RuntimeError> {
-        let local = if scoped { Env::new(Some(env)) } else { env };
+        let local = if scoped {
+            Env::new(Some(env), &self.environments)
+        } else {
+            env
+        };
         for stmt in body {
             self.steps += 1;
             if self.steps > 5_000_000 {
@@ -209,6 +238,7 @@ impl Interpreter {
         self.current_line = s.line;
         self.current_column = s.column;
         self.current_span = s.span;
+        self.current_source.clone_from(&s.source);
         match &s.kind {
             StmtKind::Print(x) => {
                 let v = self.eval(x, e)?;
@@ -229,6 +259,33 @@ impl Interpreter {
                 if !e.assign(n, v) {
                     return Err(self.err(&format!("Переменная '{n}' не объявлена")));
                 }
+                Ok(Flow::Normal)
+            }
+            StmtKind::AssignIndex(n, index, value) => {
+                let index = self.eval(index, e.clone())?;
+                let index = match index {
+                    Value::Number(n) if n >= 0.0 && n.fract() == 0.0 => n as usize,
+                    Value::Number(_) => {
+                        return Err(
+                            self.err("Индекс массива должен быть целым неотрицательным числом")
+                        );
+                    }
+                    other => {
+                        return Err(self.err(&format!(
+                            "Индекс массива должен быть числом, получено {}",
+                            other.type_name()
+                        )));
+                    }
+                };
+                let value = self.eval(value, e.clone())?;
+                let Some(Value::Array(array)) = e.get(n) else {
+                    return Err(self.err(&format!("'{n}' не является массивом")));
+                };
+                let mut array = array.borrow_mut();
+                let Some(slot) = array.get_mut(index) else {
+                    return Err(self.err("Индекс массива вне границ"));
+                };
+                *slot = value;
                 Ok(Flow::Normal)
             }
             StmtKind::If {
@@ -258,6 +315,73 @@ impl Interpreter {
                         Flow::Return(v) => return Ok(Flow::Return(v)),
                         Flow::Stop => return Ok(Flow::Stop),
                         _ => {}
+                    }
+                }
+                Ok(Flow::Normal)
+            }
+            StmtKind::For {
+                variable,
+                start,
+                end,
+                body,
+            } => {
+                let start_value = self.eval(start, e.clone())?;
+                let start = self.number(&start_value)?;
+                let end_value = self.eval(end, e.clone())?;
+                let end = self.number(&end_value)?;
+                let loop_env = Env::new(Some(e), &self.environments);
+                loop_env.define(variable.clone(), Value::Number(start));
+                let mut current = start;
+                while current < end {
+                    self.steps += 1;
+                    if self.steps > 5_000_000 {
+                        return Err(self.err("Превышен лимит выполнения (5 000 000 инструкций)"));
+                    }
+                    loop_env.assign(variable, Value::Number(current));
+                    match self.execute_block(body, loop_env.clone(), true)? {
+                        Flow::Break => break,
+                        Flow::Return(value) => return Ok(Flow::Return(value)),
+                        Flow::Stop => return Ok(Flow::Stop),
+                        Flow::Normal | Flow::Continue => {}
+                    }
+                    current += 1.0;
+                }
+                Ok(Flow::Normal)
+            }
+            StmtKind::ForEach {
+                variable,
+                iterable,
+                body,
+            } => {
+                let iterable = self.eval(iterable, e.clone())?;
+                let values = match iterable {
+                    Value::Array(values) => values,
+                    value => {
+                        return Err(self.err(&format!(
+                            "ДЛЯ КАЖДОГО ожидает массив, получено {}",
+                            value.type_name()
+                        )));
+                    }
+                };
+                let loop_env = Env::new(Some(e), &self.environments);
+                loop_env.define(variable.clone(), Value::Null);
+                let length = values.borrow().len();
+                for index in 0..length {
+                    self.steps += 1;
+                    if self.steps > 5_000_000 {
+                        return Err(self.err("Превышен лимит выполнения (5 000 000 инструкций)"));
+                    }
+                    let value = values
+                        .borrow()
+                        .get(index)
+                        .cloned()
+                        .ok_or_else(|| self.err("Массив изменился во время ДЛЯ КАЖДОГО"))?;
+                    loop_env.assign(variable, value);
+                    match self.execute_block(body, loop_env.clone(), true)? {
+                        Flow::Break => break,
+                        Flow::Return(value) => return Ok(Flow::Return(value)),
+                        Flow::Stop => return Ok(Flow::Stop),
+                        Flow::Normal | Flow::Continue => {}
                     }
                 }
                 Ok(Flow::Normal)
@@ -299,12 +423,13 @@ impl Interpreter {
             } => match self.execute_block(body, e.clone(), true) {
                 Ok(flow) => Ok(flow),
                 Err(err) => {
-                    let catch = Env::new(Some(e));
+                    let catch = Env::new(Some(e), &self.environments);
                     catch.define(name.clone(), Value::String(err.message));
                     self.execute_block(handler, catch, false)
                 }
             },
             StmtKind::EndProgram => Ok(Flow::Stop),
+            StmtKind::Import(_) => Err(self.err("ИМПОРТ не был разрешён загрузчиком модулей")),
             StmtKind::Expression(x) => {
                 self.eval(x, e)?;
                 Ok(Flow::Normal)
@@ -455,7 +580,7 @@ impl Interpreter {
                         args.len()
                     )));
                 }
-                let env = Env::new(Some(fun.closure.clone()));
+                let env = Env::new(Some(fun.closure.clone()), &self.environments);
                 for (n, v) in fun.params.iter().zip(args) {
                     env.define(n.clone(), v);
                 }
@@ -569,6 +694,122 @@ impl Interpreter {
                     ))),
                 }
             }
+            "Содержит" | "НачинаетсяС" | "ЗаканчиваетсяНа" => {
+                self.arity(n, &a, 2)?;
+                let (Value::String(text), Value::String(part)) = (&a[0], &a[1]) else {
+                    return Err(self.err(&format!("{n} ждёт две строки")));
+                };
+                let result = match n {
+                    "Содержит" => text.contains(part),
+                    "НачинаетсяС" => text.starts_with(part),
+                    _ => text.ends_with(part),
+                };
+                Ok(Value::Boolean(result))
+            }
+            "Разделить" => {
+                self.arity(n, &a, 2)?;
+                let (Value::String(text), Value::String(separator)) = (&a[0], &a[1]) else {
+                    return Err(self.err("Разделить ждёт две строки"));
+                };
+                if separator.is_empty() {
+                    return Err(self.err("Разделитель не может быть пустым"));
+                }
+                Ok(Value::Array(Rc::new(RefCell::new(
+                    text.split(separator)
+                        .map(|part| Value::String(part.to_owned()))
+                        .collect(),
+                ))))
+            }
+            "Объединить" => {
+                self.arity(n, &a, 2)?;
+                let (Value::Array(parts), Value::String(separator)) = (&a[0], &a[1]) else {
+                    return Err(self.err("Объединить ждёт массив и строку-разделитель"));
+                };
+                let parts = parts.borrow();
+                let mut joined = Vec::with_capacity(parts.len());
+                for value in parts.iter() {
+                    if let Value::String(part) = value {
+                        joined.push(part.as_str());
+                    } else {
+                        return Err(self.err("Объединить ждёт массив строк"));
+                    }
+                }
+                Ok(Value::String(joined.join(separator)))
+            }
+            "Заменить" => {
+                self.arity(n, &a, 3)?;
+                let (Value::String(text), Value::String(from), Value::String(to)) =
+                    (&a[0], &a[1], &a[2])
+                else {
+                    return Err(self.err("Заменить ждёт три строки"));
+                };
+                if from.is_empty() {
+                    return Err(self.err("Заменить не принимает пустую искомую строку"));
+                }
+                Ok(Value::String(text.replace(from, to)))
+            }
+            "Найти" => {
+                self.arity(n, &a, 2)?;
+                let (Value::String(text), Value::String(needle)) = (&a[0], &a[1]) else {
+                    return Err(self.err("Найти ждёт две строки"));
+                };
+                let index = text
+                    .find(needle)
+                    .map(|byte| text[..byte].chars().count() as f64)
+                    .unwrap_or(-1.0);
+                Ok(Value::Number(index))
+            }
+            "ВерхнийРегистр" | "НижнийРегистр" | "Обрезать" => {
+                self.arity(n, &a, 1)?;
+                let Value::String(text) = &a[0] else {
+                    return Err(self.err(&format!("{n} ждёт строку")));
+                };
+                let result = match n {
+                    "ВерхнийРегистр" => text.to_uppercase(),
+                    "НижнийРегистр" => text.to_lowercase(),
+                    _ => text.trim().to_owned(),
+                };
+                Ok(Value::String(result))
+            }
+            "ФайлЧитать" => {
+                self.arity(n, &a, 1)?;
+                let path = self.path_argument(n, &a[0])?;
+                std::fs::read_to_string(&path)
+                    .map(Value::String)
+                    .map_err(|error| self.err(&format!("Не удалось прочитать файл: {error}")))
+            }
+            "ФайлЗаписать" | "ФайлДобавить" => {
+                self.arity(n, &a, 2)?;
+                let path = self.path_argument(n, &a[0])?;
+                let Value::String(contents) = &a[1] else {
+                    return Err(self.err(&format!("{n} ожидает текст во втором аргументе")));
+                };
+                let result = if n == "ФайлЗаписать" {
+                    std::fs::write(path, contents)
+                } else {
+                    use std::io::Write as _;
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut file| file.write_all(contents.as_bytes()))
+                };
+                result
+                    .map(|()| Value::Null)
+                    .map_err(|error| self.err(&format!("Не удалось изменить файл: {error}")))
+            }
+            "ФайлСуществует" => {
+                self.arity(n, &a, 1)?;
+                let path = self.path_argument(n, &a[0])?;
+                Ok(Value::Boolean(path.is_file()))
+            }
+            "ФайлУдалить" => {
+                self.arity(n, &a, 1)?;
+                let path = self.path_argument(n, &a[0])?;
+                std::fs::remove_file(path)
+                    .map(|()| Value::Null)
+                    .map_err(|error| self.err(&format!("Не удалось удалить файл: {error}")))
+            }
             _ => Err(self.err("Неизвестная стандартная функция")),
         }
     }
@@ -582,6 +823,66 @@ impl Interpreter {
             )))
         }
     }
+    fn path_argument(&self, name: &str, value: &Value) -> Result<std::path::PathBuf, RuntimeError> {
+        match value {
+            Value::String(path) => Ok(path.into()),
+            _ => Err(self.err(&format!("{name} ожидает путь-строку"))),
+        }
+    }
+    fn collect_unreachable_environments(&mut self) {
+        let mut reachable = HashSet::new();
+        Self::mark_env(&self.globals, &mut reachable);
+        let environments = self.environments.borrow().clone();
+        for weak in environments {
+            if let Some(env) = weak.upgrade()
+                && !reachable.contains(&(Rc::as_ptr(&env) as usize))
+            {
+                let mut scope = env.borrow_mut();
+                scope.values.clear();
+                scope.parent = None;
+            }
+        }
+        self.environments
+            .borrow_mut()
+            .retain(|environment| environment.strong_count() > 0);
+    }
+
+    fn mark_env(env: &Env, reachable: &mut HashSet<usize>) {
+        let identity = Rc::as_ptr(&env.0) as usize;
+        if !reachable.insert(identity) {
+            return;
+        }
+        let (values, parent) = {
+            let scope = env.0.borrow();
+            (
+                scope.values.values().cloned().collect::<Vec<_>>(),
+                scope.parent.clone(),
+            )
+        };
+        if let Some(parent) = parent {
+            Self::mark_env(&parent, reachable);
+        }
+        for value in values {
+            Self::mark_value(&value, reachable);
+        }
+    }
+
+    fn mark_value(value: &Value, reachable: &mut HashSet<usize>) {
+        match value {
+            Value::Function(function) => Self::mark_env(&function.closure, reachable),
+            Value::Array(array) => {
+                if !reachable.insert(Rc::as_ptr(array) as usize) {
+                    return;
+                }
+                let values = array.borrow().clone();
+                for value in &values {
+                    Self::mark_value(value, reachable);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn number(&self, v: &Value) -> Result<f64, RuntimeError> {
         if let Value::Number(n) = v {
             Ok(*n)
@@ -618,6 +919,20 @@ impl Interpreter {
             column: self.current_column,
             start: self.current_span.start,
             end: self.current_span.end,
+            source: self.current_source.clone(),
+        }
+    }
+}
+
+impl Drop for Interpreter {
+    fn drop(&mut self) {
+        let environments = self.environments.borrow().clone();
+        for environment in environments {
+            if let Some(environment) = environment.upgrade() {
+                let mut scope = environment.borrow_mut();
+                scope.values.clear();
+                scope.parent = None;
+            }
         }
     }
 }
@@ -652,5 +967,65 @@ mod tests {
             run("ПОПЫТКА\nПЕРЕПОЛОХ \"ой\"\nСПАСАЙСЯ ошибка\nКРИК ошибка\nКОНЕЦ"),
             ["ой"]
         );
+    }
+
+    #[test]
+    fn collection_breaks_unreachable_recursive_closure_cycles() {
+        let ast = Parser::new(
+            Lexer::tokenize(
+                "ФУНКЦИЯ создать()\nФУНКЦИЯ локальная()\nВЕРНИ 1\nКОНЕЦ\nКОНЕЦ\nсоздать()",
+            )
+            .unwrap(),
+        )
+        .parse()
+        .unwrap();
+        let mut interpreter = Interpreter::new();
+        interpreter.interpret(&ast).unwrap();
+        let live = interpreter
+            .environments
+            .borrow()
+            .iter()
+            .filter(|env| env.strong_count() > 0)
+            .count();
+        assert_eq!(live, 1, "only the rooted global environment should remain");
+    }
+
+    #[test]
+    fn collection_preserves_escaping_closures_between_repl_runs() {
+        let mut interpreter = Interpreter::new();
+        for source in [
+            "ФУНКЦИЯ создать()\nЧЕЛ n = 0\nФУНКЦИЯ следующий()\nn = n + 1\nВЕРНИ n\nКОНЕЦ\nВЕРНИ следующий\nКОНЕЦ\nЧЕЛ callback = создать()",
+            "КРИК callback()\nКРИК callback()",
+        ] {
+            let ast = Parser::new(Lexer::tokenize(source).unwrap())
+                .parse()
+                .unwrap();
+            let output = interpreter.interpret(&ast).unwrap();
+            if source.starts_with("КРИК") {
+                assert_eq!(output, ["1", "2"]);
+            }
+        }
+    }
+
+    #[test]
+    fn interpreter_drop_breaks_global_function_cycles() {
+        let mut interpreter = Interpreter::new();
+        let global = Rc::downgrade(&interpreter.globals.0);
+        let ast = Parser::new(
+            Lexer::tokenize("ФУНКЦИЯ рекурсивная()\nВЕРНИ рекурсивная()\nКОНЕЦ").unwrap(),
+        )
+        .parse()
+        .unwrap();
+        interpreter.interpret(&ast).unwrap();
+        drop(interpreter);
+        assert!(global.upgrade().is_none());
+    }
+
+    #[test]
+    fn reachability_scan_handles_self_referential_arrays() {
+        let ast = Parser::new(Lexer::tokenize("ЧЕЛ a = []\nДобавить(a, a)").unwrap())
+            .parse()
+            .unwrap();
+        Interpreter::new().interpret(&ast).unwrap();
     }
 }

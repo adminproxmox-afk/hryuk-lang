@@ -19,12 +19,77 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("repl") => repl(),
+        Some("init") => {
+            let root = args
+                .get(1)
+                .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
+            match hryuk::project::init(&root) {
+                Ok(()) => {
+                    println!("Создан проект: {}", root.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Ошибка проекта: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("build") => {
+            let root = args
+                .get(1)
+                .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
+            match hryuk::project::build(&root) {
+                Ok(path) => {
+                    println!("Собран байткод: {}", path.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("Ошибка сборки проекта: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(command @ ("run" | "tokens" | "ast" | "compile" | "check" | "disasm")) => {
             let path = args.get(1).filter(|p| p.as_str() != "--no-animation");
             let Some(path) = path else {
                 eprintln!("Команда {command} требует путь к .hryk файлу");
                 return ExitCode::from(2);
             };
+            if command == "run" && std::path::Path::new(path).is_dir() {
+                let artifact = match hryuk::project::build(std::path::Path::new(path)) {
+                    Ok(path) => path,
+                    Err(e) => {
+                        eprintln!("Ошибка сборки проекта: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let bytes = match fs::read(&artifact) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        eprintln!("Не удалось прочитать {}: {e}", artifact.display());
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let bytecode = match Bytecode::from_bytes(&bytes) {
+                    Ok(code) => code,
+                    Err(e) => {
+                        eprintln!("Bytecode error: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                return match Vm::new(bytecode).run() {
+                    Ok(lines) => {
+                        for line in lines {
+                            println!("{line}");
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        print_vm_diagnostic(&e.to_string(), e.source.as_deref());
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             if command == "disasm" || (command == "run" && path.ends_with(".hbc")) {
                 let bytes = match fs::read(path) {
                     Ok(bytes) => bytes,
@@ -52,7 +117,7 @@ fn main() -> ExitCode {
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
-                        eprintln!("VM error: {e}");
+                        print_vm_diagnostic(&e.to_string(), e.source.as_deref());
                         ExitCode::FAILURE
                     }
                 };
@@ -77,6 +142,14 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            let has_imports = tokens
+                .iter()
+                .any(|token| token.kind == hryuk::TokenKind::Import);
+            let program = if command == "tokens" {
+                None
+            } else {
+                Some(hryuk::project::load_source(std::path::Path::new(path)))
+            };
             match command {
                 "tokens" => {
                     for t in tokens {
@@ -84,23 +157,17 @@ fn main() -> ExitCode {
                     }
                     ExitCode::SUCCESS
                 }
-                "ast" => match Parser::new(tokens).parse() {
+                "ast" => match program.expect("AST command loads a program") {
                     Ok(ast) => {
                         println!("{ast:#?}");
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
-                        print_source_diagnostic(
-                            "Parser error",
-                            &e.to_string(),
-                            &source,
-                            e.line,
-                            e.column,
-                        );
+                        eprintln!("Source error: {e}");
                         ExitCode::FAILURE
                     }
                 },
-                "check" | "compile" => match Parser::new(tokens).parse() {
+                "check" | "compile" => match program.expect("check and compile load a program") {
                     Ok(ast) => match Compiler::compile(&ast) {
                         Ok(_bytecode) if command == "check" => {
                             println!("Проверка пройдена");
@@ -132,28 +199,31 @@ fn main() -> ExitCode {
                             }
                         }
                         Err(e) => {
-                            print_source_diagnostic(
-                                "Compile error",
+                            let module_source = e
+                                .source
+                                .as_ref()
+                                .and_then(|path| fs::read_to_string(path).ok());
+                            let label = e.source.as_ref().map_or_else(
+                                || "Compile error".to_owned(),
+                                |path| format!("Compile error in {}", path.display()),
+                            );
+                            print_source_diagnostic_range(
+                                &label,
                                 &e.to_string(),
-                                &source,
+                                module_source.as_deref().unwrap_or(&source),
                                 e.line,
                                 e.column,
+                                e.length,
                             );
                             ExitCode::FAILURE
                         }
                     },
                     Err(e) => {
-                        print_source_diagnostic(
-                            "Parser error",
-                            &e.to_string(),
-                            &source,
-                            e.line,
-                            e.column,
-                        );
+                        eprintln!("Source error: {e}");
                         ExitCode::FAILURE
                     }
                 },
-                _ => match Parser::new(tokens).parse() {
+                _ => match program.expect("run command loads a program") {
                     Ok(ast) => {
                         let mut interpreter = Interpreter::new();
                         match interpreter.interpret(&ast) {
@@ -164,25 +234,39 @@ fn main() -> ExitCode {
                                 ExitCode::SUCCESS
                             }
                             Err(e) => {
-                                print_source_diagnostic(
-                                    "Runtime error",
-                                    &e.to_string(),
-                                    &source,
-                                    e.line,
-                                    e.column,
-                                );
+                                let diagnostic_source = e
+                                    .source
+                                    .as_ref()
+                                    .and_then(|path| fs::read_to_string(path).ok());
+                                if let Some(module_source) = diagnostic_source {
+                                    let label = e.source.as_ref().map_or_else(
+                                        || "Runtime error".to_owned(),
+                                        |path| format!("Runtime error in {}", path.display()),
+                                    );
+                                    print_source_diagnostic(
+                                        &label,
+                                        &e.to_string(),
+                                        &module_source,
+                                        e.line,
+                                        e.column,
+                                    );
+                                } else if has_imports {
+                                    eprintln!("Runtime error: {e}");
+                                } else {
+                                    print_source_diagnostic(
+                                        "Runtime error",
+                                        &e.to_string(),
+                                        &source,
+                                        e.line,
+                                        e.column,
+                                    );
+                                }
                                 ExitCode::FAILURE
                             }
                         }
                     }
                     Err(e) => {
-                        print_source_diagnostic(
-                            "Parser error",
-                            &e.to_string(),
-                            &source,
-                            e.line,
-                            e.column,
-                        );
+                        eprintln!("Source error: {e}");
                         ExitCode::FAILURE
                     }
                 },
@@ -196,6 +280,25 @@ fn main() -> ExitCode {
 }
 
 fn print_source_diagnostic(label: &str, message: &str, source: &str, line: usize, column: usize) {
+    print_source_diagnostic_range(label, message, source, line, column, 1);
+}
+
+fn print_vm_diagnostic(message: &str, source: Option<&std::path::Path>) {
+    if let Some(source) = source {
+        eprintln!("VM error in {}: {message}", source.display());
+    } else {
+        eprintln!("VM error: {message}");
+    }
+}
+
+fn print_source_diagnostic_range(
+    label: &str,
+    message: &str,
+    source: &str,
+    line: usize,
+    column: usize,
+    width: usize,
+) {
     eprintln!("{label}: {message}");
     if let Some(line_text) = source.lines().nth(line.saturating_sub(1)) {
         eprintln!("{line_text}");
@@ -204,13 +307,13 @@ fn print_source_diagnostic(label: &str, message: &str, source: &str, line: usize
             .take(column.saturating_sub(1))
             .map(|character| if character == '\t' { '\t' } else { ' ' })
             .collect();
-        eprintln!("{prefix}^");
+        eprintln!("{prefix}{}", "^".repeat(width.max(1)));
     }
 }
 
 fn print_help() {
     println!(
-        "HRYUK — язык программирования\n\nИспользование:\n  hryuk run <файл.hryk|файл.hbc> Выполнить исходник или байткод\n  hryuk compile <файл.hryk> [-o файл.hbc]\n  hryuk check <файл.hryk>      Проверить поддерживаемость и синтаксис\n  hryuk disasm <файл.hbc>      Показать инструкции\n  hryuk tokens <файл.hryk>     Показать токены\n  hryuk ast <файл.hryk>        Показать AST\n  hryuk repl                   Открыть REPL\n  hryuk version                Показать версию\n  hryuk help                   Показать справку"
+        "HRYUK — язык программирования\n\nИспользование:\n  hryuk init [каталог]         Создать проект\n  hryuk build [каталог]        Собрать проект в target/<имя>.hbc\n  hryuk run <файл.hryk|файл.hbc> Выполнить исходник или байткод\n  hryuk compile <файл.hryk> [-o файл.hbc]\n  hryuk check <файл.hryk>      Проверить поддерживаемость и синтаксис\n  hryuk disasm <файл.hbc>      Показать инструкции\n  hryuk tokens <файл.hryk>     Показать токены\n  hryuk ast <файл.hryk>        Вывести AST\n  hryuk repl                   Открыть REPL\n  hryuk version                Показать версию\n  hryuk help                   Показать справку"
     );
 }
 

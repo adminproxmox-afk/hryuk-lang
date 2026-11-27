@@ -82,5 +82,108 @@ fn cli_underlines_compile_errors() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("не объявлена"), "{stderr}");
-    assert!(stderr.contains("КРИК неизвестное\n     ^"), "{stderr}");
+    assert!(
+        stderr.contains("КРИК неизвестное\n     ^^^^^^^^^^^"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn direct_source_run_and_compile_resolve_relative_imports() {
+    let temp = TempDir::new();
+    fs::write(
+        temp.0.join("main.hryk"),
+        "ИМПОРТ \"lib.hryk\"\nКРИК ответ()\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.0.join("lib.hryk"),
+        "ФУНКЦИЯ ответ()\nВЕРНИ 42\nКОНЕЦ\n",
+    )
+    .unwrap();
+
+    let run = cli()
+        .arg("run")
+        .arg(temp.0.join("main.hryk"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+
+    let artifact = temp.0.join("program.hbc");
+    let compile = cli()
+        .arg("compile")
+        .arg(temp.0.join("main.hryk"))
+        .arg("-o")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run_bytecode = cli().arg("run").arg(&artifact).output().unwrap();
+    assert!(run_bytecode.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_bytecode.stdout).trim(), "42");
+
+    fs::write(
+        temp.0.join("lib.hryk"),
+        "ФУНКЦИЯ ответ()\nКРИК 1 / 0\nВЕРНИ 0\nКОНЕЦ\n",
+    )
+    .unwrap();
+    let failure = cli()
+        .arg("run")
+        .arg(temp.0.join("main.hryk"))
+        .output()
+        .unwrap();
+    assert!(!failure.status.success());
+    let stderr = String::from_utf8_lossy(&failure.stderr);
+    assert!(
+        stderr.contains("Runtime error in") && stderr.contains("lib.hryk"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Деление на ноль"), "{stderr}");
+
+    let compile_module = cli()
+        .arg("compile")
+        .arg(temp.0.join("main.hryk"))
+        .arg("-o")
+        .arg(&artifact)
+        .output()
+        .unwrap();
+    assert!(
+        compile_module.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile_module.stderr)
+    );
+    let vm_failure = cli().arg("run").arg(&artifact).output().unwrap();
+    assert!(!vm_failure.status.success());
+    let stderr = String::from_utf8_lossy(&vm_failure.stderr);
+    assert!(
+        stderr.contains("VM error in") && stderr.contains("lib.hryk"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Деление на ноль at 2:6"), "{stderr}");
+
+    let module_source = "ФУНКЦИЯ ответ()\nКРИК неизвестное\nКОНЕЦ\n";
+    fs::write(temp.0.join("lib.hryk"), module_source).unwrap();
+    let check_failure = cli()
+        .arg("check")
+        .arg(temp.0.join("main.hryk"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&check_failure.stderr);
+    assert!(
+        stderr.contains("Compile error in") && stderr.contains("lib.hryk"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("КРИК неизвестное\n     ^^^^^^^^^^^"),
+        "{stderr}"
+    );
 }
