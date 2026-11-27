@@ -1,0 +1,158 @@
+{
+  "name": "hryuk-language-support",
+  "displayName": "HRYUK Language Support",
+  "description": "Syntax support and CLI integration for the HRYUK programming language.",
+  "version": "0.1.0",
+  "publisher": "adminproxmox-afk",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/adminproxmox-afk/hryuk-lang.git",
+    "directory": "vscode-extension"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "hryuk",
+    "language",
+    "compiler"
+  ],
+  "icon": "images/hryuk.png",
+  "activationEvents": [
+    "onLanguage:hryuk"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Language coloring and static completion are available in Restricted Mode. HRYUK CLI commands require a trusted workspace."
+    }
+  },
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "hryuk",
+        "aliases": [
+          "HRYUK",
+          "hryuk"
+        ],
+        "extensions": [
+          ".hryk",
+          ".hry"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "images/hryuk.svg",
+          "dark": "images/hryuk.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "hryuk",
+        "scopeName": "source.hryuk",
+        "path": "./syntaxes/hryuk.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "hryuk",
+        "path": "./snippets/hryuk.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "hryuk.runFile",
+        "title": "HRYUK: Run File"
+      },
+      {
+        "command": "hryuk.checkFile",
+        "title": "HRYUK: Check File"
+      },
+      {
+        "command": "hryuk.compileFile",
+        "title": "HRYUK: Compile File"
+      },
+      {
+        "command": "hryuk.runBytecode",
+        "title": "HRYUK: Run Bytecode"
+      },
+      {
+        "command": "hryuk.stopExecution",
+        "title": "HRYUK: Stop Execution"
+      },
+      {
+        "command": "hryuk.createProject",
+        "title": "HRYUK: Create Project"
+      },
+      {
+        "command": "hryuk.buildProject",
+        "title": "HRYUK: Build Project"
+      },
+      {
+        "command": "hryuk.runProject",
+        "title": "HRYUK: Run Project"
+      },
+      {
+        "command": "hryuk.selectExecutable",
+        "title": "HRYUK: Select CLI Executable"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "hryuk.runFile",
+        "key": "f5",
+        "when": "editorLangId == hryuk"
+      },
+      {
+        "command": "hryuk.runFile",
+        "key": "ctrl+f5",
+        "when": "editorLangId == hryuk"
+      },
+      {
+        "command": "hryuk.stopExecution",
+        "key": "shift+f5",
+        "when": "editorLangId == hryuk"
+      }
+    ],
+    "configuration": {
+      "title": "HRYUK",
+      "properties": {
+        "hryuk.executablePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the HRYUK CLI executable. Empty searches PATH and this repository's target directory."
+        },
+        "hryuk.compilerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional CLI executable override for compile and project build commands."
+        },
+        "hryuk.checkOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run `hryuk check` when a HRYUK source file is saved and publish compiler diagnostics."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "test": "npm run compile && node --test test/*.test.cjs",
+    "package": "npm run compile && vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.1",
+    "typescript": "^5.7.2",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.3.2"
+  }
+}

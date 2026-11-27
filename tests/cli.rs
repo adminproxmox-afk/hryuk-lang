@@ -187,3 +187,35 @@ fn direct_source_run_and_compile_resolve_relative_imports() {
         "{stderr}"
     );
 }
+
+#[test]
+fn cli_accepts_hry_source_alias_and_imports() {
+    let temp = TempDir::new();
+    fs::write(
+        temp.0.join("main.hry"),
+        "ИМПОРТ \"lib.hry\"\nКРИК ответ()\n",
+    )
+    .unwrap();
+    fs::write(temp.0.join("lib.hry"), "ФУНКЦИЯ ответ()\nВЕРНИ 42\nКОНЕЦ\n").unwrap();
+
+    for command in ["check", "run", "compile"] {
+        let result = cli()
+            .arg(command)
+            .arg(temp.0.join("main.hry"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let artifact = temp.0.join("main.hbc");
+    let run = cli().arg("run").arg(&artifact).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}

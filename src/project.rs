@@ -208,9 +208,12 @@ impl ModuleLoader<'_> {
         if self.loaded.contains(&file) {
             return Ok(Vec::new());
         }
-        if file.extension().and_then(|ext| ext.to_str()) != Some("hryk") {
+        if !matches!(
+            file.extension().and_then(|ext| ext.to_str()),
+            Some("hryk" | "hry")
+        ) {
             return Err(format!(
-                "Модуль должен иметь расширение .hryk: {}",
+                "Исходный модуль должен иметь расширение .hryk или .hry: {}",
                 file.display()
             ));
         }

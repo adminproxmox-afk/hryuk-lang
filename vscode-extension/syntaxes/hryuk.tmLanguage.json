@@ -1,0 +1,94 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "HRYUK",
+  "scopeName": "source.hryuk",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#function-declaration" },
+    { "include": "#variable-declaration" },
+    { "include": "#catch-binding" },
+    { "include": "#builtins" },
+    { "include": "#function-calls" },
+    { "include": "#error-constructs" },
+    { "include": "#logical-operators" },
+    { "include": "#keywords" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#comparison-operators" },
+    { "include": "#assignment-operator" },
+    { "include": "#arithmetic-operators" },
+    { "include": "#punctuation" },
+    { "include": "#identifiers" }
+  ],
+  "repository": {
+    "comments": { "name": "comment.line.number-sign.hryuk", "begin": "#", "end": "$" },
+    "strings": {
+      "name": "string.quoted.double.hryuk",
+      "begin": "\"",
+      "end": "\"|(?=$)",
+      "patterns": [{ "name": "constant.character.escape.hryuk", "match": "\\\\(?:[nrt0\"\\\\])" }]
+    },
+    "function-declaration": {
+      "name": "meta.function.hryuk",
+      "begin": "(ФУНКЦИЯ)(\\s+)([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "beginCaptures": {
+        "1": { "name": "storage.type.function.hryuk" },
+        "3": { "name": "entity.name.function.hryuk" }
+      },
+      "end": "(?=$)",
+      "patterns": [{ "include": "#function-parameters" }, { "include": "#identifiers" }, { "include": "#punctuation" }]
+    },
+    "function-parameters": {
+      "name": "variable.parameter.hryuk",
+      "match": "(?<=[(,])\\s*[\\p{L}_][\\p{L}\\p{N}_]*"
+    },
+    "variable-declaration": {
+      "name": "meta.definition.variable.hryuk",
+      "match": "(ЧЕЛ)(\\s+)([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.variable.hryuk" },
+        "3": { "name": "variable.other.readwrite.hryuk" }
+      }
+    },
+    "catch-binding": {
+      "match": "(СПАСАЙСЯ)(\\s+)([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": { "name": "keyword.control.exception.hryuk" },
+        "3": { "name": "variable.parameter.hryuk" }
+      }
+    },
+    "builtins": {
+      "name": "support.function.hryuk",
+      "match": "(?<![\\p{L}\\p{N}_])(?:Длина|Строка|Число|Абсолютное|Случайное|Время|Ввод|Добавить|УдалитьПоследний|Содержит|НачинаетсяС|ЗаканчиваетсяНа|Разделить|Объединить|Заменить|Найти|ВерхнийРегистр|НижнийРегистр|Обрезать|ФайлЧитать|ФайлЗаписать|ФайлДобавить|ФайлСуществует|ФайлУдалить)(?=\\s*\\()"
+    },
+    "function-calls": {
+      "name": "entity.name.function.hryuk",
+      "match": "(?<![\\p{L}\\p{N}_])[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*\\()"
+    },
+    "error-constructs": {
+      "name": "keyword.control.exception.hryuk",
+      "match": "(?<![\\p{L}\\p{N}_])(?:АХУЕТЬ|ПЕРЕПОЛОХ|ПОПЫТКА)(?![\\p{L}\\p{N}_])"
+    },
+    "logical-operators": {
+      "name": "keyword.operator.logical.hryuk",
+      "match": "(?<![\\p{L}\\p{N}_])(?:И|ИЛИ|НЕ)(?![\\p{L}\\p{N}_])"
+    },
+    "keywords": {
+      "name": "keyword.control.hryuk",
+      "match": "(?<![\\p{L}\\p{N}_])(?:КРИК|ЧЕЛ|ЕСЛИ|ТОГДА|ИНАЧЕ|КОНЕЦ|ПОКА|ФУНКЦИЯ|ВЕРНИ|ПРЕРВИ|ПРОДОЛЖАЙ|СПАСАЙСЯ|НАЧАЛЬНИК|ДЛЯ|ОТ|ДО|КАЖДОГО|В|ИМПОРТ)(?![\\p{L}\\p{N}_])"
+    },
+    "constants": { "name": "constant.language.hryuk", "match": "(?<![\\p{L}\\p{N}_])(?:ИСТИНА|ЛОЖЬ|ПУСТО)(?![\\p{L}\\p{N}_])" },
+    "numbers": { "name": "constant.numeric.hryuk", "match": "(?<![\\p{L}\\p{N}_])[0-9]+(?:\\.[0-9]+)?(?![\\p{L}\\p{N}_])" },
+    "comparison-operators": { "name": "keyword.operator.comparison.hryuk", "match": "==|!=|>=|<=|[<>]" },
+    "assignment-operator": { "name": "keyword.operator.assignment.hryuk", "match": "=" },
+    "arithmetic-operators": { "name": "keyword.operator.arithmetic.hryuk", "match": "[+*/%-]" },
+    "punctuation": {
+      "patterns": [
+        { "name": "punctuation.separator.comma.hryuk", "match": "," },
+        { "name": "punctuation.section.brackets.hryuk", "match": "\\(|\\)|\\[|\\]" }
+      ]
+    },
+    "identifiers": { "name": "variable.other.hryuk", "match": "[\\p{L}_][\\p{L}\\p{N}_]*" }
+  }
+}

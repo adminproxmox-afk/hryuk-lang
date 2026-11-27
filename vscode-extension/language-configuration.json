@@ -1,0 +1,15 @@
+{
+  "comments": { "lineComment": "#" },
+  "brackets": [["(", ")"], ["[", "]"]],
+  "autoClosingPairs": [
+    { "open": "(", "close": ")" },
+    { "open": "[", "close": "]" },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
+  ],
+  "surroundingPairs": [["(", ")"], ["[", "]"], ["\"", "\""]],
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*(ЕСЛИ.*ТОГДА|ПОКА\\b.*|ФУНКЦИЯ\\b.*|ПОПЫТКА\\b.*|ДЛЯ\\b.*)$",
+    "decreaseIndentPattern": "^\\s*(КОНЕЦ\\b|ИНАЧЕ\\b|СПАСАЙСЯ\\b)"
+  },
+  "wordPattern": "[\\p{L}_][\\p{L}\\p{N}_]*"
+}

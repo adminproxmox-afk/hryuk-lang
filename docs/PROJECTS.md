@@ -19,11 +19,11 @@ hryuk run ./hello
 
 `run` on a project directory builds the bytecode and executes it with the VM. `build` can also be run without a path from the project root. Project dependencies, module imports, and lockfiles are not implemented yet.
 
-Source files may import another `.hryk` file relative to their own location:
+Source files may use `.hryk` (canonical) or `.hry` and import either source extension relative to their own location:
 
 ```hryk
 ИМПОРТ "lib/math.hryk"
 КРИК сложить(20, 22)
 ```
 
-The shared source loader expands imports once for project builds and direct `run`, `check`, and `compile` commands. It rejects cycles, absolute import paths, non-`.hryk` modules, and canonical paths that leave the entry directory (or project root during project builds). Imports inside function or control-flow bodies are not supported; imports are top-level declarations.
+The shared source loader expands imports once for project builds and direct `run`, `check`, and `compile` commands. It rejects cycles, absolute import paths, unsupported file extensions, and canonical paths that leave the entry directory (or project root during project builds). Imports inside function or control-flow bodies are not supported; imports are top-level declarations.
