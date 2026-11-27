@@ -91,7 +91,16 @@ pub struct Parser {
     current: usize,
 }
 impl Parser {
-    pub fn new(tokens: Vec<Token>) -> Self {
+    pub fn new(mut tokens: Vec<Token>) -> Self {
+        if !tokens
+            .last()
+            .is_some_and(|token| token.kind == TokenKind::Eof)
+        {
+            let (line, column) = tokens
+                .last()
+                .map_or((1, 1), |token| (token.line, token.column + 1));
+            tokens.push(Token::new(TokenKind::Eof, line, column));
+        }
         Self { tokens, current: 0 }
     }
     pub fn parse(mut self) -> Result<Vec<Stmt>, ParseError> {
@@ -472,7 +481,7 @@ impl Parser {
     }
     fn synchronize(&mut self) {
         while !self.check(&TokenKind::Eof) {
-            if self.previous().kind == TokenKind::Newline {
+            if self.current > 0 && self.previous().kind == TokenKind::Newline {
                 return;
             }
             self.advance();
@@ -496,5 +505,25 @@ mod tests {
     fn parses_functions_arrays_and_calls() {
         let ast = parse("ФУНКЦИЯ f(x)\nВЕРНИ x\nКОНЕЦ\nЧЕЛ a = f([1, 2][0])");
         assert_eq!(ast.len(), 2);
+    }
+
+    #[test]
+    fn malformed_first_statement_returns_error_without_panicking() {
+        let tokens = Lexer::tokenize("=").unwrap();
+        let error = Parser::new(tokens).parse().unwrap_err();
+        assert_eq!((error.line, error.column), (1, 1));
+    }
+
+    #[test]
+    fn accepts_empty_or_unterminated_token_streams() {
+        assert!(Parser::new(Vec::new()).parse().unwrap().is_empty());
+        let tokens = Lexer::tokenize("ЧЕЛ x = 1").unwrap();
+        assert_eq!(
+            Parser::new(tokens[..tokens.len() - 1].to_vec())
+                .parse()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }
