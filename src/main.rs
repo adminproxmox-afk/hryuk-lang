@@ -1,4 +1,4 @@
-use hryuk::{Interpreter, Lexer, Parser};
+use hryuk::{Bytecode, Compiler, Interpreter, Lexer, Parser, Vm, disassemble};
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
@@ -19,12 +19,44 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("repl") => repl(),
-        Some(command @ ("run" | "tokens" | "ast")) => {
+        Some(command @ ("run" | "tokens" | "ast" | "compile" | "check" | "disasm")) => {
             let path = args.get(1).filter(|p| p.as_str() != "--no-animation");
             let Some(path) = path else {
                 eprintln!("Команда {command} требует путь к .hryk файлу");
                 return ExitCode::from(2);
             };
+            if command == "disasm" || (command == "run" && path.ends_with(".hbc")) {
+                let bytes = match fs::read(path) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        eprintln!("Не удалось прочитать {path}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let bytecode = match Bytecode::from_bytes(&bytes) {
+                    Ok(code) => code,
+                    Err(e) => {
+                        eprintln!("Bytecode error: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                if command == "disasm" {
+                    print!("{}", disassemble(&bytecode));
+                    return ExitCode::SUCCESS;
+                }
+                return match Vm::new(bytecode).run() {
+                    Ok(lines) => {
+                        for line in lines {
+                            println!("{line}");
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("VM error: {e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             let source = match fs::read_to_string(path) {
                 Ok(s) => s,
                 Err(e) => {
@@ -35,9 +67,12 @@ fn main() -> ExitCode {
             let tokens = match Lexer::tokenize(&source) {
                 Ok(t) => t,
                 Err(e) => {
-                    eprintln!(
-                        "Lexer error: {e}\n{}",
-                        source.lines().nth(e.line.saturating_sub(1)).unwrap_or("")
+                    print_source_diagnostic(
+                        "Lexer error",
+                        &e.to_string(),
+                        &source,
+                        e.line,
+                        e.column,
                     );
                     return ExitCode::FAILURE;
                 }
@@ -55,7 +90,66 @@ fn main() -> ExitCode {
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
-                        eprintln!("Parser error: {e}");
+                        print_source_diagnostic(
+                            "Parser error",
+                            &e.to_string(),
+                            &source,
+                            e.line,
+                            e.column,
+                        );
+                        ExitCode::FAILURE
+                    }
+                },
+                "check" | "compile" => match Parser::new(tokens).parse() {
+                    Ok(ast) => match Compiler::compile(&ast) {
+                        Ok(_bytecode) if command == "check" => {
+                            println!("Проверка пройдена");
+                            ExitCode::SUCCESS
+                        }
+                        Ok(bytecode) => {
+                            let output = args
+                                .windows(2)
+                                .find(|pair| pair[0] == "-o")
+                                .map(|pair| pair[1].as_str())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    std::path::Path::new(path)
+                                        .with_extension("hbc")
+                                        .to_string_lossy()
+                                        .into_owned()
+                                });
+                            match bytecode.to_bytes().and_then(|bytes| {
+                                fs::write(&output, bytes).map_err(|e| e.to_string())
+                            }) {
+                                Ok(()) => {
+                                    println!("Скомпилировано: {output}");
+                                    ExitCode::SUCCESS
+                                }
+                                Err(e) => {
+                                    eprintln!("Не удалось записать {output}: {e}");
+                                    ExitCode::FAILURE
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            print_source_diagnostic(
+                                "Compile error",
+                                &e.to_string(),
+                                &source,
+                                e.line,
+                                e.column,
+                            );
+                            ExitCode::FAILURE
+                        }
+                    },
+                    Err(e) => {
+                        print_source_diagnostic(
+                            "Parser error",
+                            &e.to_string(),
+                            &source,
+                            e.line,
+                            e.column,
+                        );
                         ExitCode::FAILURE
                     }
                 },
@@ -70,18 +164,24 @@ fn main() -> ExitCode {
                                 ExitCode::SUCCESS
                             }
                             Err(e) => {
-                                eprintln!(
-                                    "Runtime error: {e}\n{}",
-                                    source.lines().nth(e.line.saturating_sub(1)).unwrap_or("")
+                                print_source_diagnostic(
+                                    "Runtime error",
+                                    &e.to_string(),
+                                    &source,
+                                    e.line,
+                                    e.column,
                                 );
                                 ExitCode::FAILURE
                             }
                         }
                     }
                     Err(e) => {
-                        eprintln!(
-                            "Parser error: {e}\n{}",
-                            source.lines().nth(e.line.saturating_sub(1)).unwrap_or("")
+                        print_source_diagnostic(
+                            "Parser error",
+                            &e.to_string(),
+                            &source,
+                            e.line,
+                            e.column,
                         );
                         ExitCode::FAILURE
                     }
@@ -95,9 +195,22 @@ fn main() -> ExitCode {
     }
 }
 
+fn print_source_diagnostic(label: &str, message: &str, source: &str, line: usize, column: usize) {
+    eprintln!("{label}: {message}");
+    if let Some(line_text) = source.lines().nth(line.saturating_sub(1)) {
+        eprintln!("{line_text}");
+        let prefix: String = line_text
+            .chars()
+            .take(column.saturating_sub(1))
+            .map(|character| if character == '\t' { '\t' } else { ' ' })
+            .collect();
+        eprintln!("{prefix}^");
+    }
+}
+
 fn print_help() {
     println!(
-        "HRYUK — интерпретируемый язык программирования\n\nИспользование:\n  hryuk run <файл.hryk>       Выполнить программу\n  hryuk tokens <файл.hryk>    Показать токены\n  hryuk ast <файл.hryk>       Показать AST\n  hryuk repl                  Открыть REPL\n  hryuk version               Показать версию\n  hryuk help                  Показать справку\n\nФлаг --no-animation принимается для совместимости (анимации не включены)."
+        "HRYUK — язык программирования\n\nИспользование:\n  hryuk run <файл.hryk|файл.hbc> Выполнить исходник или байткод\n  hryuk compile <файл.hryk> [-o файл.hbc]\n  hryuk check <файл.hryk>      Проверить поддерживаемость и синтаксис\n  hryuk disasm <файл.hbc>      Показать инструкции\n  hryuk tokens <файл.hryk>     Показать токены\n  hryuk ast <файл.hryk>        Показать AST\n  hryuk repl                   Открыть REPL\n  hryuk version                Показать версию\n  hryuk help                   Показать справку"
     );
 }
 

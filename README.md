@@ -19,6 +19,8 @@ HRYUK выглядит как мем, но внутри использует о�
 - Обработка ошибок через `ПОПЫТКА`, `СПАСАЙСЯ` и `ПЕРЕПОЛОХ`.
 - REPL с сохранением переменных между командами.
 - Просмотр токенов и AST из CLI.
+- Компиляция программ в собственный `.hbc` байткод и выполнение стековой виртуальной машиной.
+- Проверка неизвестных имён и некорректного управления потоком до компиляции.
 - Стандартная библиотека без сторонних зависимостей.
 - CI-проверки для Windows, Linux и macOS.
 
@@ -70,6 +72,11 @@ cargo run -- repl
 
 ```sh
 cargo run -- run examples/hello.hryk       # выполнить файл
+cargo run -- compile examples/hello.hryk   # создать examples/hello.hbc
+cargo run -- compile examples/hello.hryk -o hello.hbc
+cargo run -- run hello.hbc                # выполнить байткод через VM
+cargo run -- check examples/hello.hryk     # проверить синтаксис и поддержку компилятором
+cargo run -- disasm hello.hbc             # показать инструкции
 cargo run -- tokens examples/hello.hryk    # показать токены и позиции
 cargo run -- ast examples/hello.hryk       # вывести AST
 cargo run -- repl                          # открыть REPL

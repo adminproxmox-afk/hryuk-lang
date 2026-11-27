@@ -1,0 +1,557 @@
+use crate::compiler::{Bytecode, Constant, FunctionCode, Op};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fmt,
+    io::{self, Write},
+    rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const LIMIT: u64 = 5_000_000;
+#[derive(Clone)]
+enum Value {
+    Number(f64),
+    String(String),
+    Bool(bool),
+    Null,
+    Array(Rc<RefCell<Vec<Value>>>),
+    Function(usize, Env),
+    Builtin(&'static str),
+}
+#[derive(Clone)]
+struct Env(Rc<RefCell<Scope>>);
+struct Scope {
+    values: HashMap<String, Value>,
+    parent: Option<Env>,
+}
+impl Env {
+    fn new(parent: Option<Env>) -> Self {
+        Self(Rc::new(RefCell::new(Scope {
+            values: HashMap::new(),
+            parent,
+        })))
+    }
+    fn define(&self, n: String, v: Value) {
+        self.0.borrow_mut().values.insert(n, v);
+    }
+    fn get(&self, n: &str) -> Option<Value> {
+        let s = self.0.borrow();
+        s.values
+            .get(n)
+            .cloned()
+            .or_else(|| s.parent.as_ref().and_then(|p| p.get(n)))
+    }
+    fn assign(&self, n: &str, v: Value) -> bool {
+        let mut s = self.0.borrow_mut();
+        if s.values.contains_key(n) {
+            s.values.insert(n.into(), v);
+            true
+        } else {
+            let p = s.parent.clone();
+            drop(s);
+            p.is_some_and(|p| p.assign(n, v))
+        }
+    }
+}
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Number(n) => write!(
+                f,
+                "{}",
+                if n.fract() == 0.0 {
+                    format!("{n:.0}")
+                } else {
+                    n.to_string()
+                }
+            ),
+            Self::String(s) => write!(f, "{s}"),
+            Self::Bool(b) => write!(f, "{}", if *b { "ИСТИНА" } else { "ЛОЖЬ" }),
+            Self::Null => write!(f, "ПУСТО"),
+            Self::Array(a) => {
+                write!(f, "[")?;
+                for (i, v) in a.borrow().iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?
+                    }
+                    write!(f, "{v}")?
+                }
+                write!(f, "]")
+            }
+            Self::Function(..) => write!(f, "<функция>"),
+            Self::Builtin(..) => write!(f, "<стандартная функция>"),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmError {
+    pub message: String,
+    pub line: usize,
+    pub column: usize,
+    pub start: usize,
+    pub end: usize,
+}
+impl fmt::Display for VmError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at {}:{}", self.message, self.line, self.column)
+    }
+}
+impl std::error::Error for VmError {}
+pub struct Vm {
+    bytecode: Bytecode,
+    globals: Env,
+    output: Vec<String>,
+    steps: u64,
+    depth: usize,
+    at: (usize, usize),
+    span: (usize, usize),
+}
+struct Handler {
+    target: usize,
+    name: String,
+    env: Env,
+    stack_len: usize,
+}
+enum Step {
+    Next,
+    Return(Value),
+    Halt,
+}
+impl Vm {
+    pub fn new(bytecode: Bytecode) -> Self {
+        let globals = Env::new(None);
+        for n in [
+            "Длина",
+            "Строка",
+            "Число",
+            "Абсолютное",
+            "Случайное",
+            "Время",
+            "Ввод",
+            "Добавить",
+            "УдалитьПоследний",
+        ] {
+            globals.define(n.into(), Value::Builtin(n))
+        }
+        Self {
+            bytecode,
+            globals,
+            output: vec![],
+            steps: 0,
+            depth: 0,
+            at: (1, 1),
+            span: (0, 0),
+        }
+    }
+    pub fn run(&mut self) -> Result<Vec<String>, VmError> {
+        self.output.clear();
+        self.steps = 0;
+        let f = self.bytecode.functions[self.bytecode.main].clone();
+        self.execute(&f, self.globals.clone(), true)?;
+        Ok(self.output.clone())
+    }
+    fn execute(&mut self, f: &FunctionCode, mut env: Env, main: bool) -> Result<Value, VmError> {
+        let mut s = vec![];
+        let mut ip = 0;
+        let mut handlers: Vec<Handler> = Vec::new();
+        loop {
+            if self.steps >= LIMIT {
+                return Err(self.err("Превышен лимит выполнения (5 000 000 инструкций)"));
+            }
+            self.steps += 1;
+            let ins = f
+                .code
+                .get(ip)
+                .cloned()
+                .ok_or_else(|| self.err("Счётчик команд вне функции"))?;
+            ip += 1;
+            self.at = (ins.line, ins.column);
+            self.span = (ins.start, ins.end);
+            let mut updated_env = env.clone();
+            let step = (|| -> Result<Step, VmError> {
+                match ins.op {
+                    Op::Constant(i) => {
+                        let value = match self
+                            .bytecode
+                            .constants
+                            .get(i)
+                            .ok_or_else(|| self.err("Некорректная ссылка на константу"))?
+                        {
+                            Constant::Number(n) => Value::Number(*n),
+                            Constant::String(s) => Value::String(s.clone()),
+                            Constant::Boolean(b) => Value::Bool(*b),
+                            Constant::Null => Value::Null,
+                        };
+                        s.push(value);
+                    }
+                    Op::Load(n) => s.push(
+                        updated_env
+                            .get(&n)
+                            .ok_or_else(|| self.err(&format!("Переменная '{n}' не объявлена")))?,
+                    ),
+                    Op::Define(n) => updated_env.define(n, pop(&mut s, self)?),
+                    Op::Assign(n) => {
+                        let v = pop(&mut s, self)?;
+                        if !updated_env.assign(&n, v) {
+                            return Err(self.err(&format!("Переменная '{n}' не объявлена")));
+                        }
+                    }
+                    Op::Pop => {
+                        pop(&mut s, self)?;
+                    }
+                    Op::Print => self.output.push(pop(&mut s, self)?.to_string()),
+                    Op::Add
+                    | Op::Sub
+                    | Op::Mul
+                    | Op::Div
+                    | Op::Mod
+                    | Op::Equal
+                    | Op::NotEqual
+                    | Op::Greater
+                    | Op::GreaterEqual
+                    | Op::Less
+                    | Op::LessEqual => {
+                        let b = pop(&mut s, self)?;
+                        let a = pop(&mut s, self)?;
+                        s.push(binary(a, ins.op, b).map_err(|e| self.err(&e))?);
+                    }
+                    Op::Negate => match pop(&mut s, self)? {
+                        Value::Number(n) => s.push(Value::Number(-n)),
+                        _ => return Err(self.err("Унарный минус ждёт число")),
+                    },
+                    Op::Not => {
+                        let v = pop(&mut s, self)?;
+                        s.push(Value::Bool(!truthy(&v)))
+                    }
+                    Op::Jump(to) => ip = to,
+                    Op::JumpIfFalse(to) => {
+                        let v = pop(&mut s, self)?;
+                        if !truthy(&v) {
+                            ip = to
+                        }
+                    }
+                    Op::JumpIfTrue(to) => {
+                        let v = pop(&mut s, self)?;
+                        if truthy(&v) {
+                            ip = to
+                        }
+                    }
+                    Op::MakeArray(n) => {
+                        let values = take(&mut s, n, self)?;
+                        s.push(Value::Array(Rc::new(RefCell::new(values))))
+                    }
+                    Op::GetIndex => {
+                        let i = index(pop(&mut s, self)?, self)?;
+                        let a = pop(&mut s, self)?;
+                        let v = match a {
+                            Value::Array(a) => a
+                                .borrow()
+                                .get(i)
+                                .cloned()
+                                .ok_or_else(|| self.err("Индекс массива вне границ"))?,
+                            Value::String(a) => Value::String(
+                                a.chars()
+                                    .nth(i)
+                                    .ok_or_else(|| self.err("Индекс строки вне границ"))?
+                                    .to_string(),
+                            ),
+                            v => {
+                                return Err(
+                                    self.err(&format!("Индексация недоступна для типа {}", ty(&v)))
+                                );
+                            }
+                        };
+                        s.push(v)
+                    }
+                    Op::Closure { function, name } => {
+                        updated_env.define(name, Value::Function(function, updated_env.clone()))
+                    }
+                    Op::EnterScope => updated_env = Env::new(Some(updated_env.clone())),
+                    Op::ExitScope => {
+                        let parent = updated_env
+                            .0
+                            .borrow()
+                            .parent
+                            .clone()
+                            .ok_or_else(|| self.err("Повреждённая область видимости"))?;
+                        updated_env = parent
+                    }
+                    Op::Call(n) => {
+                        let args = take(&mut s, n, self)?;
+                        let c = pop(&mut s, self)?;
+                        s.push(self.call(c, args)?)
+                    }
+                    Op::Assert => {
+                        if !truthy(&pop(&mut s, self)?) {
+                            return Err(self.err("Проверка АХУЕТЬ провалилась"));
+                        }
+                    }
+                    Op::Throw => return Err(self.err(&pop(&mut s, self)?.to_string())),
+                    Op::TryBegin { handler, name } => handlers.push(Handler {
+                        target: handler,
+                        name,
+                        env: updated_env.clone(),
+                        stack_len: s.len(),
+                    }),
+                    Op::TryEnd => {
+                        handlers
+                            .pop()
+                            .ok_or_else(|| self.err("Стек обработчиков повреждён"))?;
+                    }
+                    Op::Return => return Ok(Step::Return(pop(&mut s, self)?)),
+                    Op::Halt => return Ok(Step::Halt),
+                }
+                Ok(Step::Next)
+            })();
+            match step {
+                Ok(Step::Next) => env = updated_env,
+                Ok(Step::Return(value)) => return Ok(value),
+                Ok(Step::Halt) => return Ok(Value::Null),
+                Err(error) => {
+                    if let Some(handler) = handlers.pop() {
+                        s.truncate(handler.stack_len);
+                        env = Env::new(Some(handler.env));
+                        env.define(handler.name, Value::String(error.message));
+                        ip = handler.target;
+                    } else {
+                        return Err(error);
+                    }
+                }
+            }
+            if main && ip > f.code.len() {
+                return Err(self.err("Некорректный переход"));
+            }
+        }
+    }
+    fn call(&mut self, c: Value, args: Vec<Value>) -> Result<Value, VmError> {
+        match c {
+            Value::Function(i, closure) => {
+                if self.depth >= 512 {
+                    return Err(self.err("Превышена максимальная глубина вызовов (512)"));
+                }
+                let f = self
+                    .bytecode
+                    .functions
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| self.err("Некорректная ссылка на функцию"))?;
+                if args.len() != f.params.len() {
+                    return Err(self.err(&format!(
+                        "Функция ожидает {} аргументов, получено {}",
+                        f.params.len(),
+                        args.len()
+                    )));
+                }
+                let e = Env::new(Some(closure));
+                for (n, v) in f.params.iter().zip(args) {
+                    e.define(n.clone(), v)
+                }
+                self.depth += 1;
+                let r = self.execute(&f, e, false);
+                self.depth -= 1;
+                r
+            }
+            Value::Builtin(n) => self.builtin(n, args),
+            v => Err(self.err(&format!("Нельзя вызвать значение типа {}", ty(&v)))),
+        }
+    }
+    fn builtin(&mut self, n: &str, a: Vec<Value>) -> Result<Value, VmError> {
+        let arity = |k| {
+            if a.len() == k {
+                Ok(())
+            } else {
+                Err(self.err(&format!("{n} ожидает {k} аргументов, получено {}", a.len())))
+            }
+        };
+        match n {
+            "Длина" => {
+                arity(1)?;
+                match &a[0] {
+                    Value::String(s) => Ok(Value::Number(s.chars().count() as f64)),
+                    Value::Array(v) => Ok(Value::Number(v.borrow().len() as f64)),
+                    v => {
+                        Err(self.err(&format!("Длина ждёт строку или массив, получено {}", ty(v))))
+                    }
+                }
+            }
+            "Строка" => {
+                arity(1)?;
+                Ok(Value::String(a[0].to_string()))
+            }
+            "Число" => {
+                arity(1)?;
+                match &a[0] {
+                    Value::Number(v) => Ok(Value::Number(*v)),
+                    Value::String(v) => v
+                        .parse()
+                        .map(Value::Number)
+                        .map_err(|_| self.err("Строка не содержит число")),
+                    _ => Err(self.err("Число ждёт число или строку")),
+                }
+            }
+            "Абсолютное" => {
+                arity(1)?;
+                if let Value::Number(v) = a[0] {
+                    Ok(Value::Number(v.abs()))
+                } else {
+                    Err(self.err("Абсолютное ждёт число"))
+                }
+            }
+            "Добавить" => {
+                arity(2)?;
+                if let Value::Array(v) = &a[0] {
+                    v.borrow_mut().push(a[1].clone());
+                    Ok(Value::Null)
+                } else {
+                    Err(self.err("Добавить ждёт массив"))
+                }
+            }
+            "УдалитьПоследний" => {
+                arity(1)?;
+                if let Value::Array(v) = &a[0] {
+                    Ok(v.borrow_mut().pop().unwrap_or(Value::Null))
+                } else {
+                    Err(self.err("УдалитьПоследний ждёт массив"))
+                }
+            }
+            "Ввод" => {
+                if a.len() > 1 {
+                    return Err(self.err("Ввод принимает 0 или 1 аргумент"));
+                }
+                if let Some(prompt) = a.first() {
+                    print!("{prompt}");
+                    io::stdout().flush().ok();
+                }
+                let mut input = String::new();
+                io::stdin()
+                    .read_line(&mut input)
+                    .map_err(|e| self.err(&format!("Ошибка ввода: {e}")))?;
+                Ok(Value::String(input.trim_end().to_owned()))
+            }
+            "Случайное" => {
+                arity(2)?;
+                let (low, high) = (number(&a[0], self)?, number(&a[1], self)?);
+                if low > high {
+                    return Err(self.err("Случайное: нижняя граница больше верхней"));
+                }
+                let seed = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos() as u64;
+                Ok(Value::Number(
+                    low + (seed as f64 / u64::MAX as f64) * (high - low),
+                ))
+            }
+            "Время" => {
+                arity(0)?;
+                Ok(Value::Number(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs_f64(),
+                ))
+            }
+            _ => Err(self.err("Неизвестная стандартная функция")),
+        }
+    }
+    fn err(&self, m: &str) -> VmError {
+        VmError {
+            message: m.into(),
+            line: self.at.0,
+            column: self.at.1,
+            start: self.span.0,
+            end: self.span.1,
+        }
+    }
+}
+pub fn run(bytecode: Bytecode) -> Result<Vec<String>, VmError> {
+    Vm::new(bytecode).run()
+}
+fn pop(s: &mut Vec<Value>, v: &Vm) -> Result<Value, VmError> {
+    s.pop().ok_or_else(|| v.err("Переполнение стека байткода"))
+}
+fn take(s: &mut Vec<Value>, n: usize, v: &Vm) -> Result<Vec<Value>, VmError> {
+    if s.len() < n {
+        return Err(v.err("Переполнение стека байткода"));
+    }
+    Ok(s.split_off(s.len() - n))
+}
+fn truthy(v: &Value) -> bool {
+    !matches!(v, Value::Null | Value::Bool(false))
+}
+fn ty(v: &Value) -> &'static str {
+    match v {
+        Value::Number(_) => "число",
+        Value::String(_) => "строка",
+        Value::Bool(_) => "логическое значение",
+        Value::Null => "пустота",
+        Value::Array(_) => "массив",
+        Value::Function(..) | Value::Builtin(_) => "функция",
+    }
+}
+fn index(v: Value, vm: &Vm) -> Result<usize, VmError> {
+    match v {
+        Value::Number(n) if n >= 0.0 && n.fract() == 0.0 && n <= usize::MAX as f64 => {
+            Ok(n as usize)
+        }
+        _ => Err(vm.err("Индекс должен быть целым неотрицательным числом")),
+    }
+}
+fn number(v: &Value, vm: &Vm) -> Result<f64, VmError> {
+    if let Value::Number(n) = v {
+        Ok(*n)
+    } else {
+        Err(vm.err(&format!("Ожидалось число, получено {}", ty(v))))
+    }
+}
+fn binary(a: Value, o: Op, b: Value) -> Result<Value, String> {
+    use Op::*;
+    match o {
+        Add => match (a, b) {
+            (Value::Number(a), Value::Number(b)) => Ok(Value::Number(a + b)),
+            (Value::String(a), b) => Ok(Value::String(a + b.to_string().as_str())),
+            (a, Value::String(b)) => Ok(Value::String(a.to_string() + &b)),
+            (a, b) => Err(format!("Сложение недоступно для {} и {}", ty(&a), ty(&b))),
+        },
+        Sub | Mul | Div | Mod => {
+            let (a, b) = match (a, b) {
+                (Value::Number(a), Value::Number(b)) => (a, b),
+                (a, b) => return Err(format!("Арифметика недоступна для {} и {}", ty(&a), ty(&b))),
+            };
+            if matches!(o, Div | Mod) && b == 0.0 {
+                return Err("Деление на ноль".into());
+            }
+            Ok(Value::Number(match o {
+                Sub => a - b,
+                Mul => a * b,
+                Div => a / b,
+                _ => a % b,
+            }))
+        }
+        Equal | NotEqual => {
+            let eq = match (&a, &b) {
+                (Value::Number(a), Value::Number(b)) => a == b,
+                (Value::String(a), Value::String(b)) => a == b,
+                (Value::Bool(a), Value::Bool(b)) => a == b,
+                (Value::Null, Value::Null) => true,
+                _ => false,
+            };
+            Ok(Value::Bool(if matches!(o, Equal) { eq } else { !eq }))
+        }
+        Greater | GreaterEqual | Less | LessEqual => {
+            let ord = match (&a, &b) {
+                (Value::Number(a), Value::Number(b)) => a.partial_cmp(b),
+                (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
+                (a, b) => return Err(format!("Сравнение недоступно для {} и {}", ty(a), ty(b))),
+            };
+            Ok(Value::Bool(match o {
+                Greater => ord.is_some_and(|x| x.is_gt()),
+                GreaterEqual => ord.is_some_and(|x| x.is_ge()),
+                Less => ord.is_some_and(|x| x.is_lt()),
+                _ => ord.is_some_and(|x| x.is_le()),
+            }))
+        }
+        _ => unreachable!(),
+    }
+}

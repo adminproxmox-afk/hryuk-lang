@@ -52,10 +52,48 @@ pub struct Token {
     pub kind: TokenKind,
     pub line: usize,
     pub column: usize,
+    pub span: SourceSpan,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SourceSpan {
+    pub start: usize,
+    pub end: usize,
+    pub line: usize,
+    pub column: usize,
 }
 
 impl Token {
     pub fn new(kind: TokenKind, line: usize, column: usize) -> Self {
-        Self { kind, line, column }
+        Self {
+            kind,
+            line,
+            column,
+            span: SourceSpan {
+                start: 0,
+                end: 0,
+                line,
+                column,
+            },
+        }
+    }
+    pub fn with_span(
+        kind: TokenKind,
+        line: usize,
+        column: usize,
+        start: usize,
+        end: usize,
+    ) -> Self {
+        Self {
+            kind,
+            line,
+            column,
+            span: SourceSpan {
+                start,
+                end,
+                line,
+                column,
+            },
+        }
     }
 }

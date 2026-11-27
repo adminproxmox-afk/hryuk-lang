@@ -18,6 +18,7 @@ impl std::error::Error for LexError {}
 
 pub struct Lexer {
     chars: Vec<char>,
+    offsets: Vec<usize>,
     current: usize,
     line: usize,
     column: usize,
@@ -25,8 +26,11 @@ pub struct Lexer {
 
 impl Lexer {
     pub fn new(source: &str) -> Self {
+        let mut offsets: Vec<usize> = source.char_indices().map(|(offset, _)| offset).collect();
+        offsets.push(source.len());
         Self {
             chars: source.chars().collect(),
+            offsets,
             current: 0,
             line: 1,
             column: 1,
@@ -42,11 +46,18 @@ impl Lexer {
         while !self.is_at_end() {
             let line = self.line;
             let column = self.column;
+            let start = self.offset();
             let c = self.advance();
             let kind = match c {
                 ' ' | '\t' | '\r' => continue,
                 '\n' => {
-                    tokens.push(Token::new(TokenKind::Newline, line, column));
+                    tokens.push(Token::with_span(
+                        TokenKind::Newline,
+                        line,
+                        column,
+                        start,
+                        self.offset(),
+                    ));
                     continue;
                 }
                 '#' => {
@@ -95,20 +106,34 @@ impl Lexer {
                 }
                 '"' => {
                     let value = self.string(line, column)?;
-                    tokens.push(Token::new(TokenKind::String(value), line, column));
+                    tokens.push(Token::with_span(
+                        TokenKind::String(value),
+                        line,
+                        column,
+                        start,
+                        self.offset(),
+                    ));
                     continue;
                 }
                 ch if ch.is_ascii_digit() => {
                     let value = self.number(ch);
-                    tokens.push(Token::new(TokenKind::Number(value), line, column));
+                    tokens.push(Token::with_span(
+                        TokenKind::Number(value),
+                        line,
+                        column,
+                        start,
+                        self.offset(),
+                    ));
                     continue;
                 }
                 ch if is_identifier_start(ch) => {
                     let ident = self.identifier(ch);
-                    tokens.push(Token::new(
+                    tokens.push(Token::with_span(
                         keyword(&ident).unwrap_or(TokenKind::Identifier(ident)),
                         line,
                         column,
+                        start,
+                        self.offset(),
                     ));
                     continue;
                 }
@@ -120,9 +145,16 @@ impl Lexer {
                     });
                 }
             };
-            tokens.push(Token::new(kind, line, column));
+            tokens.push(Token::with_span(kind, line, column, start, self.offset()));
         }
-        tokens.push(Token::new(TokenKind::Eof, self.line, self.column));
+        let end = self.offset();
+        tokens.push(Token::with_span(
+            TokenKind::Eof,
+            self.line,
+            self.column,
+            end,
+            end,
+        ));
         Ok(tokens)
     }
 
@@ -199,6 +231,9 @@ impl Lexer {
     }
     fn is_at_end(&self) -> bool {
         self.current >= self.chars.len()
+    }
+    fn offset(&self) -> usize {
+        self.offsets[self.current]
     }
     fn advance(&mut self) -> char {
         let ch = self.chars[self.current];

@@ -16,6 +16,8 @@ pub struct RuntimeError {
     pub message: String,
     pub line: usize,
     pub column: usize,
+    pub start: usize,
+    pub end: usize,
 }
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -138,6 +140,7 @@ pub struct Interpreter {
     steps: u64,
     current_line: usize,
     current_column: usize,
+    current_span: crate::token::SourceSpan,
     call_depth: usize,
 }
 impl Default for Interpreter {
@@ -167,6 +170,7 @@ impl Interpreter {
             steps: 0,
             current_line: 1,
             current_column: 1,
+            current_span: crate::token::SourceSpan::default(),
             call_depth: 0,
         }
     }
@@ -204,6 +208,7 @@ impl Interpreter {
     fn execute(&mut self, s: &Stmt, e: Env) -> Result<Flow, RuntimeError> {
         self.current_line = s.line;
         self.current_column = s.column;
+        self.current_span = s.span;
         match &s.kind {
             StmtKind::Print(x) => {
                 let v = self.eval(x, e)?;
@@ -308,6 +313,12 @@ impl Interpreter {
     }
     fn eval(&mut self, x: &Expr, e: Env) -> Result<Value, RuntimeError> {
         match x {
+            Expr::Located { expression, span } => {
+                self.current_line = span.line;
+                self.current_column = span.column;
+                self.current_span = *span;
+                self.eval(expression, e)
+            }
             Expr::Literal(v) => Ok(match v {
                 Literal::Number(n) => Value::Number(*n),
                 Literal::String(s) => Value::String(s.clone()),
@@ -605,6 +616,8 @@ impl Interpreter {
             message: m.into(),
             line: self.current_line,
             column: self.current_column,
+            start: self.current_span.start,
+            end: self.current_span.end,
         }
     }
 }

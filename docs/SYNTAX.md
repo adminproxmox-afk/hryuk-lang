@@ -26,3 +26,5 @@ Loops use `ПОКА condition ... КОНЕЦ`; `ПРЕРВИ` and `ПРОДОЛ�
 Runtime values are numbers (`f64`), strings, booleans, null, arrays, and functions. Arrays are mutable through `Добавить(array, value)` and `УдалитьПоследний(array)`; indexing starts at zero. Conditions treat only `ЛОЖЬ` and `ПУСТО` as false.
 
 Built-ins: `Длина(value)`, `Строка(value)`, `Число(value)`, `Абсолютное(number)`, `Случайное(min, max)`, `Время()`, `Ввод([prompt])`, `Добавить(array, value)`, and `УдалитьПоследний(array)`. `Время` returns Unix seconds. `Случайное` uses system time as a lightweight seed and is not suitable for security. `Число` accepts numeric strings and numbers.
+
+The compiler and VM support this syntax, including catchable runtime errors. Use `hryuk check file.hryk` to check syntax, known names, control-flow placement, and compiler support without running the program.

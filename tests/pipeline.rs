@@ -21,9 +21,9 @@ fn runtime_errors_are_catchable() {
 }
 
 #[test]
-fn runtime_errors_report_the_statement_location() {
+fn runtime_errors_report_the_expression_location() {
     let error = run("\n\nКРИК 1 / 0").unwrap_err();
-    assert!(error.contains("3:1"), "unexpected error: {error}");
+    assert!(error.contains("3:6"), "unexpected error: {error}");
 }
 
 #[test]

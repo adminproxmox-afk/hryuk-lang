@@ -1,8 +1,12 @@
-use crate::token::{Token, TokenKind};
+use crate::token::{SourceSpan, Token, TokenKind};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
+    Located {
+        expression: Box<Expr>,
+        span: SourceSpan,
+    },
     Literal(Literal),
     Variable(String),
     Array(Vec<Expr>),
@@ -38,6 +42,7 @@ pub struct Stmt {
     pub kind: StmtKind,
     pub line: usize,
     pub column: usize,
+    pub span: SourceSpan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -99,7 +104,8 @@ impl Parser {
             let (line, column) = tokens
                 .last()
                 .map_or((1, 1), |token| (token.line, token.column + 1));
-            tokens.push(Token::new(TokenKind::Eof, line, column));
+            let end = tokens.last().map_or(0, |token| token.span.end);
+            tokens.push(Token::with_span(TokenKind::Eof, line, column, end, end));
         }
         Self { tokens, current: 0 }
     }
@@ -125,11 +131,19 @@ impl Parser {
     }
 
     fn statement(&mut self) -> Result<Stmt, ParseError> {
-        let (line, column) = (self.peek().line, self.peek().column);
+        let start = self.peek().clone();
+        let kind = self.statement_inner()?;
+        let end = self.previous().span.end;
         Ok(Stmt {
-            kind: self.statement_inner()?,
-            line,
-            column,
+            kind,
+            line: start.line,
+            column: start.column,
+            span: SourceSpan {
+                start: start.span.start,
+                end,
+                line: start.line,
+                column: start.column,
+            },
         })
     }
 
@@ -252,7 +266,18 @@ impl Parser {
     }
 
     fn expression(&mut self) -> Result<Expr, ParseError> {
-        self.or()
+        let start = self.peek().clone();
+        let expression = self.or()?;
+        let end = self.previous().span.end;
+        Ok(Expr::Located {
+            expression: Box::new(expression),
+            span: SourceSpan {
+                start: start.span.start,
+                end,
+                line: start.line,
+                column: start.column,
+            },
+        })
     }
     fn or(&mut self) -> Result<Expr, ParseError> {
         let mut e = self.and()?;
