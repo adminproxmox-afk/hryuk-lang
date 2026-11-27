@@ -4,8 +4,9 @@
 
 - **Working:** Unicode-aware lexer and located tokens; recursive-descent parser and AST; tree-walking interpreter; nested scopes, functions, recursion, arrays, `ПОКА`, counted `ДЛЯ`, and `ДЛЯ КАЖДОГО` loops, control flow and catchable runtime errors; a compiler to versioned `.hbc` bytecode; a stack VM with closures; name/control-flow analysis; CLI, persistent REPL, examples, standard library, and Windows/Linux/macOS CI.
 - **Needs stabilization:** source ranges and paths flow through module AST, bytecode, and runtime diagnostics; columns count Unicode scalar values, not terminal display columns. Environment cycle collection runs at interpreter execution boundaries, not during a long-running call.
-- **Not implemented:** project dependencies, package manager, GUI Studio, debugger, and the broader standard library described in the product plan.
-- **Current boundaries:** arrays support indexed assignment; deeply nested lvalue paths and string-index assignment are not supported. The CLI and interpreter are one package with no external dependencies; CI already covers three desktop operating systems.
+- **In progress:** HRYUK Studio native desktop editor; project panel, tabs, syntax colors, line numbers, search/replace, save, check, run, interactive input/output, cancellation, and `.hbc` build/run are implemented. See `docs/STUDIO.md` for gaps.
+- **Not implemented:** project dependencies, package manager, debugger, app packaging/installers, and parts of the broader standard library described in the product plan.
+- **Current boundaries:** arrays support indexed assignment; deeply nested lvalue paths and string-index assignment are not supported. CLI and core stay in one package; GUI dependencies live in the `studio` workspace member. CI covers three desktop operating systems.
 
 ## Stage 1 — Stabilize the interpreter
 
@@ -32,5 +33,5 @@ Keep the current single package for the interpreter and CLI: it already exposes 
 - [x] Compiler exceptions and name/control-flow analysis: `ПОПЫТКА`/`СПАСАЙСЯ`, nested call propagation, unknown names, and invalid return/loop control.
 - [ ] Compiler and VM completion: validate scope/handler flow in unreachable blocks and continue cross-platform CLI edge coverage; stack underflow and stack-height joins are checked for unreachable instructions, and source paths are retained in HBC v4 for persisted bytecode diagnostics.
 - [ ] Projects and modules: single-entry manifest, relative source imports, cycle protection, and duplicate-load protection exist; implement dependency metadata, richer multi-file semantics, and installed package resolution.
-- [ ] HRYUK Studio: editor, file panel, console, diagnostics, run and compile actions backed by the core API.
+- [ ] HRYUK Studio: working native editor and core actions exist; unsaved-change prompts and output history are implemented. Finish editor navigation polish, broader file operations, and release packaging.
 - [ ] Debugger, local package management, application packaging, installation, and release quality.

@@ -16,7 +16,7 @@ fn main() -> eframe::Result {
     let root = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        .unwrap_or_else(default_root);
     let (root, initial_file) = if root.is_file() {
         let file = fs::canonicalize(&root).unwrap_or(root);
         (
@@ -37,6 +37,21 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(Studio::new(cc, root, initial_file)))),
     )
+}
+
+fn default_root() -> PathBuf {
+    let current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if current.join("Cargo.toml").is_file() {
+        return fs::canonicalize(&current).unwrap_or(current);
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        for ancestor in executable.ancestors().skip(1) {
+            if ancestor.join("Cargo.toml").is_file() {
+                return ancestor.to_path_buf();
+            }
+        }
+    }
+    current
 }
 
 struct Document {
@@ -67,6 +82,7 @@ struct Studio {
     active: usize,
     selected: Option<PathBuf>,
     output: String,
+    history: Vec<RunRecord>,
     status: String,
     path_input: String,
     new_file_name: String,
@@ -86,7 +102,22 @@ struct Studio {
     cancel: Option<Arc<AtomicBool>>,
     running: bool,
     error: Option<(PathBuf, usize, usize, String)>,
+    pending_goto: Option<(PathBuf, usize, usize)>,
     show_delete_confirmation: bool,
+    pending_navigation: Option<Navigation>,
+}
+
+struct RunRecord {
+    label: String,
+    output: String,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+enum Navigation {
+    OpenFile(PathBuf),
+    OpenRoot(PathBuf),
+    ActivateTab(usize),
 }
 
 impl Studio {
@@ -104,6 +135,7 @@ impl Studio {
             active: 0,
             selected: None,
             output: String::new(),
+            history: Vec::new(),
             status: "Готово".into(),
             path_input: String::new(),
             new_file_name: String::new(),
@@ -123,7 +155,9 @@ impl Studio {
             cancel: None,
             running: false,
             error: None,
+            pending_goto: None,
             show_delete_confirmation: false,
+            pending_navigation: None,
         };
         if let Some(file) = initial_file {
             app.open_file(file);
@@ -147,6 +181,18 @@ impl Studio {
         } else {
             self.root.join(path)
         };
+        let path = fs::canonicalize(&path).unwrap_or(path);
+        let already_active = self
+            .document()
+            .is_some_and(|document| document.path == path);
+        if !already_active && self.documents.iter().any(Document::is_dirty) {
+            self.pending_navigation = Some(Navigation::OpenFile(path));
+            return;
+        }
+        self.open_file_now(path);
+    }
+
+    fn open_file_now(&mut self, path: PathBuf) {
         if let Some(index) = self.documents.iter().position(|doc| doc.path == path) {
             self.active = index;
             return;
@@ -179,6 +225,46 @@ impl Studio {
                 self.status = format!("Сохранено: {}", doc.path.display());
             }
             Err(error) => self.status = format!("Ошибка сохранения: {error}"),
+        }
+    }
+
+    fn resolve_navigation(&mut self, save_changes: bool) {
+        if save_changes {
+            for document in &mut self.documents {
+                if document.is_dirty() {
+                    match fs::write(&document.path, &document.text) {
+                        Ok(()) => document.saved_text.clone_from(&document.text),
+                        Err(error) => {
+                            self.status = format!(
+                                "Не удалось сохранить {}: {error}",
+                                document.path.display()
+                            );
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let Some(navigation) = self.pending_navigation.take() else {
+            return;
+        };
+        match navigation {
+            Navigation::OpenFile(path) => self.open_file_now(path),
+            Navigation::OpenRoot(path) => {
+                self.root = path;
+                self.documents.clear();
+                self.active = 0;
+                self.selected = None;
+                if let Some(file) = self.first_source_file() {
+                    self.open_file_now(file);
+                }
+                self.status = format!("Проект открыт: {}", self.root.display());
+            }
+            Navigation::ActivateTab(index) => {
+                if index < self.documents.len() {
+                    self.active = index;
+                }
+            }
         }
     }
 
@@ -262,12 +348,27 @@ impl Studio {
                     self.output = result.output;
                 }
                 if let Some(error) = result.error {
-                    let (line, column) = parse_location(&error);
-                    self.error = Some((result.path, line, column, error.clone()));
+                    let (path, line, column) =
+                        parse_diagnostic(&error).unwrap_or((result.path.clone(), 1, 1));
+                    self.error = Some((path, line, column, error.clone()));
                     self.status = format!("Ошибка · {} мс", result.elapsed_ms);
+                    self.push_history(
+                        format!(
+                            "{} · {} мс · ошибка",
+                            result.path.display(),
+                            result.elapsed_ms
+                        ),
+                        format!("{}\n{error}", self.output),
+                        Some(error),
+                    );
                 } else {
                     self.error = None;
                     self.status = format!("Готово · {} мс", result.elapsed_ms);
+                    self.push_history(
+                        format!("{} · {} мс", result.path.display(), result.elapsed_ms),
+                        self.output.clone(),
+                        None,
+                    );
                 }
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -275,6 +376,17 @@ impl Studio {
                 self.running = false;
                 self.status = "Рабочий поток завершился неожиданно".into();
             }
+        }
+    }
+
+    fn push_history(&mut self, label: String, output: String, error: Option<String>) {
+        self.history.push(RunRecord {
+            label,
+            output,
+            error,
+        });
+        if self.history.len() > 20 {
+            self.history.remove(0);
         }
     }
 
@@ -425,10 +537,11 @@ impl eframe::App for Studio {
                 {
                     self.start_worker(Action::RunBytecode);
                 }
-                if self.running && ui.button("Остановить").clicked() {
-                    if let Some(cancel) = &self.cancel {
-                        cancel.store(true, Ordering::Relaxed);
-                    }
+                if self.running
+                    && ui.button("Остановить").clicked()
+                    && let Some(cancel) = &self.cancel
+                {
+                    cancel.store(true, Ordering::Relaxed);
                 }
                 ui.separator();
                 ui.label(&self.status);
@@ -446,11 +559,16 @@ impl eframe::App for Studio {
                     if ui.button("Открыть").clicked() {
                         let path = PathBuf::from(self.path_input.trim());
                         if path.is_dir() {
-                            self.root = path;
-                            self.documents.clear();
-                            self.active = 0;
-                            if let Some(file) = self.first_source_file() {
-                                self.open_file(file);
+                            match fs::canonicalize(&path) {
+                                Ok(root) => {
+                                    self.pending_navigation = Some(Navigation::OpenRoot(root));
+                                    if !self.documents.iter().any(Document::is_dirty) {
+                                        self.resolve_navigation(false);
+                                    }
+                                }
+                                Err(error) => {
+                                    self.status = format!("Не удалось открыть проект: {error}");
+                                }
                             }
                         } else {
                             self.open_file(path);
@@ -524,11 +642,21 @@ impl eframe::App for Studio {
                     }
                 });
                 ui.separator();
-                if let Some((path, line, column, message)) = &self.error {
-                    ui.colored_label(
-                        Color32::LIGHT_RED,
-                        format!("{}:{}:{}: {message}", path.display(), line, column),
-                    );
+                if let Some((path, line, column, message)) = self.error.clone()
+                    && ui
+                        .link(
+                            egui::RichText::new(format!(
+                                "{}:{}:{}: {message}",
+                                path.display(),
+                                line,
+                                column
+                            ))
+                            .color(Color32::LIGHT_RED),
+                        )
+                        .clicked()
+                {
+                    self.open_file(path.clone());
+                    self.pending_goto = Some((path, line, column));
                 }
                 if let Some(prompt) = self.input_prompt.clone() {
                     ui.horizontal(|ui| {
@@ -544,6 +672,26 @@ impl eframe::App for Studio {
                             self.input_prompt = None;
                         }
                     });
+                }
+                if !self.history.is_empty() {
+                    egui::CollapsingHeader::new(format!("ИСТОРИЯ ({})", self.history.len())).show(
+                        ui,
+                        |ui| {
+                            for (index, record) in self.history.iter().enumerate().rev() {
+                                if ui.selectable_label(false, &record.label).clicked() {
+                                    self.output.clone_from(&record.output);
+                                    self.error = record.error.as_ref().and_then(|error| {
+                                        parse_diagnostic(error).map(|(path, line, column)| {
+                                            (path, line, column, error.clone())
+                                        })
+                                    });
+                                }
+                                if index == 0 {
+                                    ui.separator();
+                                }
+                            }
+                        },
+                    );
                 }
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
@@ -567,7 +715,11 @@ impl eframe::App for Studio {
                         .to_string_lossy();
                     let text = format!("{}{}", name, if dirty { " ●" } else { "" });
                     if ui.selectable_label(self.active == index, text).clicked() {
-                        self.active = index;
+                        if self.active != index && self.documents.iter().any(Document::is_dirty) {
+                            self.pending_navigation = Some(Navigation::ActivateTab(index));
+                        } else {
+                            self.active = index;
+                        }
                     }
                 }
                 ui.separator();
@@ -604,6 +756,8 @@ impl eframe::App for Studio {
             });
             ui.separator();
             let font_size = self.font_size;
+            let pending_goto = self.pending_goto.take();
+            let mut keep_goto = None;
             if let Some(doc) = self.document_mut() {
                 egui::ScrollArea::both()
                     .auto_shrink([false, false])
@@ -631,18 +785,36 @@ impl eframe::App for Studio {
                                     job.wrap.max_width = wrap_width;
                                     ui.fonts_mut(|fonts| fonts.layout_job(job))
                                 };
-                            ui.add(
-                                egui::TextEdit::multiline(&mut doc.text)
-                                    .font(FontId::monospace(font_size))
-                                    .desired_width(f32::INFINITY)
-                                    .desired_rows(line_count.max(20))
-                                    .code_editor()
-                                    .layouter(&mut layouter),
-                            );
+                            let editor_id = egui::Id::unique("hryuk-source-editor");
+                            let mut editor = egui::TextEdit::multiline(&mut doc.text)
+                                .id(editor_id)
+                                .font(FontId::monospace(font_size))
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(line_count.max(20))
+                                .code_editor()
+                                .layouter(&mut layouter)
+                                .show(ui);
+                            if let Some((path, line, column)) = pending_goto.clone() {
+                                if doc.path == path {
+                                    let char_index = char_index_at(&doc.text, line, column);
+                                    editor.state.cursor.set_char_range(Some(
+                                        egui::text::CCursorRange::one(egui::text::CCursor::new(
+                                            char_index,
+                                        )),
+                                    ));
+                                    editor.state.store(&ctx, editor_id);
+                                    editor.response.request_focus();
+                                } else {
+                                    keep_goto = Some((path, line, column));
+                                }
+                            }
                         });
                     });
             } else {
                 ui.centered_and_justified(|ui| ui.label("Откройте папку проекта или файл .hryk"));
+            }
+            if self.pending_goto.is_none() {
+                self.pending_goto = keep_goto;
             }
         });
 
@@ -659,6 +831,25 @@ impl eframe::App for Studio {
                         }
                         if ui.button("Отмена").clicked() {
                             self.show_delete_confirmation = false;
+                        }
+                    });
+                });
+        }
+        if self.pending_navigation.is_some() {
+            egui::Window::new("Несохранённые изменения")
+                .collapsible(false)
+                .resizable(false)
+                .show(&ctx, |ui| {
+                    ui.label("Сохранить изменения во всех открытых файлах перед переходом?");
+                    ui.horizontal(|ui| {
+                        if ui.button("Сохранить всё").clicked() {
+                            self.resolve_navigation(true);
+                        }
+                        if ui.button("Не сохранять").clicked() {
+                            self.resolve_navigation(false);
+                        }
+                        if ui.button("Отмена").clicked() {
+                            self.pending_navigation = None;
                         }
                     });
                 });
@@ -701,7 +892,7 @@ fn execute_action(
         return Vm::new(bytecode)
             .run_with_console(prompt_tx, input_rx, stream_tx, cancel)
             .map(|lines| lines.join("\n"))
-            .map_err(|error| error.to_string());
+            .map_err(|error| format_vm_error(error, &bytecode_path));
     }
     let statements = if fs::read_to_string(&path).ok().as_deref() == Some(source.as_str()) {
         hryuk::project::load_source(&path)?
@@ -736,7 +927,7 @@ fn execute_action(
     Analyzer::analyze(&statements).map_err(|error| {
         format!(
             "{}:{}:{}: {error}",
-            path.display(),
+            error.source.as_deref().unwrap_or(&path).display(),
             error.line,
             error.column
         )
@@ -747,7 +938,7 @@ fn execute_action(
     let bytecode = Compiler::compile(&statements).map_err(|error| {
         format!(
             "{}:{}:{}: {error}",
-            path.display(),
+            error.source.as_deref().unwrap_or(&path).display(),
             error.line,
             error.column
         )
@@ -762,7 +953,7 @@ fn execute_action(
     Vm::new(bytecode)
         .run_with_console(prompt_tx, input_rx, stream_tx, cancel)
         .map(|lines| lines.join("\n"))
-        .map_err(|error| error.to_string())
+        .map_err(|error| format_vm_error(error, &path))
 }
 
 fn collect_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) {
@@ -815,19 +1006,34 @@ fn collect_entries(
     }
 }
 
-fn parse_location(message: &str) -> (usize, usize) {
-    let mut pieces = message.rsplitn(3, ':');
-    let _message = pieces.next();
-    let column = pieces
-        .next()
-        .and_then(|part| part.parse().ok())
-        .unwrap_or(1);
-    let line = pieces
-        .next()
-        .and_then(|part| part.rsplit(':').next())
-        .and_then(|part| part.parse().ok())
-        .unwrap_or(1);
-    (line, column)
+fn parse_diagnostic(message: &str) -> Option<(PathBuf, usize, usize)> {
+    let mut pieces = message.rsplitn(4, ':');
+    let _ = pieces.next()?;
+    let column = pieces.next()?.parse().ok()?;
+    let line = pieces.next()?.parse().ok()?;
+    let path = pieces.next()?;
+    Some((PathBuf::from(path), line, column))
+}
+
+fn format_vm_error(error: hryuk::VmError, fallback: &Path) -> String {
+    let path = error.source.as_deref().unwrap_or(fallback);
+    format!(
+        "{}:{}:{}: {}",
+        path.display(),
+        error.line,
+        error.column,
+        error.message
+    )
+}
+
+fn char_index_at(text: &str, line: usize, column: usize) -> usize {
+    let line = line.max(1);
+    let column = column.max(1);
+    text.lines()
+        .take(line - 1)
+        .map(|line| line.chars().count() + 1)
+        .sum::<usize>()
+        + column.saturating_sub(1)
 }
 
 fn highlight(source: &str, font_size: f32) -> LayoutJob {
@@ -904,9 +1110,21 @@ mod tests {
     #[test]
     fn parses_diagnostics_with_windows_drive_prefix() {
         assert_eq!(
-            parse_location("E:\\work\\main.hryk:12:7: неизвестное имя"),
-            (12, 7)
+            parse_diagnostic("E:\\work\\main.hryk:12:7: неизвестное имя"),
+            Some((PathBuf::from("E:\\work\\main.hryk"), 12, 7))
         );
+        assert_eq!(parse_diagnostic("Runtime failure at 4:2"), None);
+    }
+
+    #[test]
+    fn studio_finds_workspace_when_started_from_a_packaged_app_directory() {
+        assert!(default_root().join("Cargo.toml").is_file());
+    }
+
+    #[test]
+    fn maps_line_and_unicode_column_to_editor_cursor() {
+        assert_eq!(char_index_at("abc\nхрюк", 2, 3), 6);
+        assert_eq!(char_index_at("abc", 0, 0), 0);
     }
 
     #[test]

@@ -29,6 +29,16 @@ HRYUK выглядит как мем, но внутри использует о�
 
 Нужен стабильный Rust с поддержкой Edition 2024.
 
+### HRYUK Studio
+
+Нативный редактор на egui запускается из корня проекта:
+
+```powershell
+cargo run -p hryuk-studio -- .
+```
+
+Можно передать каталог проекта или путь к `.hryk` файлу. Studio использует общее ядро HRYUK для проверки, компиляции и запуска; подробности и текущие границы реализации описаны в [docs/STUDIO.md](docs/STUDIO.md).
+
 ```sh
 cd hryuk-lang
 cargo run -- run examples/hello.hryk
