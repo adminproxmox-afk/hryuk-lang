@@ -163,6 +163,12 @@ impl Interpreter {
             "Строка",
             "Число",
             "Абсолютное",
+            "Минимум",
+            "Максимум",
+            "Округлить",
+            "Пол",
+            "Потолок",
+            "Тип",
             "Случайное",
             "Время",
             "Ввод",
@@ -634,6 +640,28 @@ impl Interpreter {
                     Value::Number(x) => Ok(Value::Number(x.abs())),
                     _ => Err(self.err("Абсолютное ждёт число")),
                 }
+            }
+            "Минимум" | "Максимум" => {
+                self.arity(n, &a, 2)?;
+                let (left, right) = (self.number(&a[0])?, self.number(&a[1])?);
+                Ok(Value::Number(if n == "Минимум" {
+                    left.min(right)
+                } else {
+                    left.max(right)
+                }))
+            }
+            "Округлить" | "Пол" | "Потолок" => {
+                self.arity(n, &a, 1)?;
+                let number = self.number(&a[0])?;
+                Ok(Value::Number(match n {
+                    "Округлить" => number.round(),
+                    "Пол" => number.floor(),
+                    _ => number.ceil(),
+                }))
+            }
+            "Тип" => {
+                self.arity(n, &a, 1)?;
+                Ok(Value::String(a[0].type_name().to_owned()))
             }
             "Случайное" => {
                 self.arity(n, &a, 2)?;

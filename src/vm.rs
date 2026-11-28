@@ -140,6 +140,12 @@ impl Vm {
             "Строка",
             "Число",
             "Абсолютное",
+            "Минимум",
+            "Максимум",
+            "Округлить",
+            "Пол",
+            "Потолок",
+            "Тип",
             "Случайное",
             "Время",
             "Ввод",
@@ -473,6 +479,28 @@ impl Vm {
                 } else {
                     Err(self.err("Абсолютное ждёт число"))
                 }
+            }
+            "Минимум" | "Максимум" => {
+                arity(2)?;
+                let (left, right) = (number(&a[0], self)?, number(&a[1], self)?);
+                Ok(Value::Number(if n == "Минимум" {
+                    left.min(right)
+                } else {
+                    left.max(right)
+                }))
+            }
+            "Округлить" | "Пол" | "Потолок" => {
+                arity(1)?;
+                let value = number(&a[0], self)?;
+                Ok(Value::Number(match n {
+                    "Округлить" => value.round(),
+                    "Пол" => value.floor(),
+                    _ => value.ceil(),
+                }))
+            }
+            "Тип" => {
+                arity(1)?;
+                Ok(Value::String(ty(&a[0]).to_owned()))
             }
             "Добавить" => {
                 arity(2)?;
