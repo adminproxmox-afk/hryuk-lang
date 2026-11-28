@@ -1,7 +1,7 @@
 use crate::compiler::{Bytecode, Constant, FunctionCode, Op};
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     io::{self, Write},
     rc::Rc,
@@ -61,32 +61,49 @@ impl Env {
 }
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Number(n) => write!(
-                f,
-                "{}",
-                if n.fract() == 0.0 {
-                    format!("{n:.0}")
-                } else {
-                    n.to_string()
-                }
-            ),
-            Self::String(s) => write!(f, "{s}"),
-            Self::Bool(b) => write!(f, "{}", if *b { "ИСТИНА" } else { "ЛОЖЬ" }),
-            Self::Null => write!(f, "ПУСТО"),
-            Self::Array(a) => {
-                write!(f, "[")?;
-                for (i, v) in a.borrow().iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?
-                    }
-                    write!(f, "{v}")?
-                }
-                write!(f, "]")
+        format_value(self, f, &mut HashSet::new(), 0)
+    }
+}
+fn format_value(
+    value: &Value,
+    f: &mut fmt::Formatter<'_>,
+    arrays: &mut HashSet<usize>,
+    depth: usize,
+) -> fmt::Result {
+    match value {
+        Value::Number(n) => write!(
+            f,
+            "{}",
+            if n.fract() == 0.0 {
+                format!("{n:.0}")
+            } else {
+                n.to_string()
             }
-            Self::Function(..) => write!(f, "<функция>"),
-            Self::Builtin(..) => write!(f, "<стандартная функция>"),
+        ),
+        Value::String(s) => write!(f, "{s}"),
+        Value::Bool(b) => write!(f, "{}", if *b { "ИСТИНА" } else { "ЛОЖЬ" }),
+        Value::Null => write!(f, "ПУСТО"),
+        Value::Array(array) => {
+            let identity = Rc::as_ptr(array) as usize;
+            if !arrays.insert(identity) {
+                return write!(f, "<цикл>");
+            }
+            if depth >= 256 {
+                arrays.remove(&identity);
+                return write!(f, "<глубина>");
+            }
+            write!(f, "[")?;
+            for (i, value) in array.borrow().iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?
+                }
+                format_value(value, f, arrays, depth + 1)?
+            }
+            arrays.remove(&identity);
+            write!(f, "]")
         }
+        Value::Function(..) => write!(f, "<функция>"),
+        Value::Builtin(..) => write!(f, "<стандартная функция>"),
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,38 +152,7 @@ enum Step {
 impl Vm {
     pub fn new(bytecode: Bytecode) -> Self {
         let globals = Env::new(None);
-        for n in [
-            "Длина",
-            "Строка",
-            "Число",
-            "Абсолютное",
-            "Минимум",
-            "Максимум",
-            "Округлить",
-            "Пол",
-            "Потолок",
-            "Тип",
-            "Случайное",
-            "Время",
-            "Ввод",
-            "Добавить",
-            "УдалитьПоследний",
-            "Содержит",
-            "НачинаетсяС",
-            "ЗаканчиваетсяНа",
-            "Разделить",
-            "Объединить",
-            "Заменить",
-            "Найти",
-            "ВерхнийРегистр",
-            "НижнийРегистр",
-            "Обрезать",
-            "ФайлЧитать",
-            "ФайлЗаписать",
-            "ФайлДобавить",
-            "ФайлСуществует",
-            "ФайлУдалить",
-        ] {
+        for &n in crate::stdlib::BUILTIN_NAMES {
             globals.define(n.into(), Value::Builtin(n))
         }
         Self {
@@ -489,6 +475,19 @@ impl Vm {
                     left.max(right)
                 }))
             }
+            "Корень" => {
+                arity(1)?;
+                let value = number(&a[0], self)?;
+                if value < 0.0 {
+                    return Err(self.err("Корень ожидает неотрицательное число"));
+                }
+                Ok(Value::Number(value.sqrt()))
+            }
+            "Степень" => {
+                arity(2)?;
+                let (base, exponent) = (number(&a[0], self)?, number(&a[1], self)?);
+                Ok(Value::Number(base.powf(exponent)))
+            }
             "Округлить" | "Пол" | "Потолок" => {
                 arity(1)?;
                 let value = number(&a[0], self)?;
@@ -508,15 +507,43 @@ impl Vm {
                     v.borrow_mut().push(a[1].clone());
                     Ok(Value::Null)
                 } else {
-                    Err(self.err("Добавить ждёт массив"))
+                    Err(self.err(&format!("Добавить ждёт массив, получено {}", ty(&a[0]))))
                 }
+            }
+            "Вставить" => {
+                arity(3)?;
+                let Value::Array(array) = &a[0] else {
+                    return Err(self.err(&format!("Вставить ждёт массив, получено {}", ty(&a[0]))));
+                };
+                let i = index(a[1].clone(), self)?;
+                let mut array = array.borrow_mut();
+                if i > array.len() {
+                    return Err(self.err("Индекс вставки за пределами массива"));
+                }
+                array.insert(i, a[2].clone());
+                Ok(Value::Null)
+            }
+            "Удалить" => {
+                arity(2)?;
+                let Value::Array(array) = &a[0] else {
+                    return Err(self.err(&format!("Удалить ждёт массив, получено {}", ty(&a[0]))));
+                };
+                let i = index(a[1].clone(), self)?;
+                let mut array = array.borrow_mut();
+                if i >= array.len() {
+                    return Err(self.err("Индекс удаления вне границ массива"));
+                }
+                Ok(array.remove(i))
             }
             "УдалитьПоследний" => {
                 arity(1)?;
                 if let Value::Array(v) = &a[0] {
                     Ok(v.borrow_mut().pop().unwrap_or(Value::Null))
                 } else {
-                    Err(self.err("УдалитьПоследний ждёт массив"))
+                    Err(self.err(&format!(
+                        "УдалитьПоследний ждёт массив, получено {}",
+                        ty(&a[0])
+                    )))
                 }
             }
             "Содержит" | "НачинаетсяС" | "ЗаканчиваетсяНа" => {
@@ -583,6 +610,23 @@ impl Vm {
                     .map(|byte| text[..byte].chars().count() as f64)
                     .unwrap_or(-1.0);
                 Ok(Value::Number(index))
+            }
+            "Подстрока" => {
+                arity(3)?;
+                let Value::String(text) = &a[0] else {
+                    return Err(self.err("Подстрока ожидает строку первым аргументом"));
+                };
+                let start = index(a[1].clone(), self)?;
+                let length = index(a[2].clone(), self)?;
+                let end = start
+                    .checked_add(length)
+                    .ok_or_else(|| self.err("Диапазон подстроки вне границ"))?;
+                if end > text.chars().count() {
+                    return Err(self.err("Диапазон подстроки вне границ"));
+                }
+                Ok(Value::String(
+                    text.chars().skip(start).take(length).collect(),
+                ))
             }
             "ВерхнийРегистр" | "НижнийРегистр" | "Обрезать" => {
                 arity(1)?;
@@ -668,7 +712,7 @@ impl Vm {
                             .answer_rx
                             .recv_timeout(std::time::Duration::from_millis(100))
                         {
-                            Ok(input) => return Ok(Value::String(input)),
+                            Ok(input) => return Ok(Value::String(input.trim_end().to_owned())),
                             Err(mpsc::RecvTimeoutError::Timeout) => continue,
                             Err(mpsc::RecvTimeoutError::Disconnected) => {
                                 return Err(self.err("Консоль закрыта"));
@@ -685,6 +729,9 @@ impl Vm {
             "Случайное" => {
                 arity(2)?;
                 let (low, high) = (number(&a[0], self)?, number(&a[1], self)?);
+                if !low.is_finite() || !high.is_finite() {
+                    return Err(self.err("Случайное ожидает конечные границы"));
+                }
                 if low > high {
                     return Err(self.err("Случайное: нижняя граница больше верхней"));
                 }
@@ -692,9 +739,13 @@ impl Vm {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos() as u64;
-                Ok(Value::Number(
-                    low + (seed as f64 / u64::MAX as f64) * (high - low),
-                ))
+                let fraction = seed as f64 / u64::MAX as f64;
+                let value = if (high - low).is_finite() {
+                    low + fraction * (high - low)
+                } else {
+                    low * (1.0 - fraction) + high * fraction
+                };
+                Ok(Value::Number(value.clamp(low, high)))
             }
             "Время" => {
                 arity(0)?;
@@ -772,12 +823,22 @@ fn binary(a: Value, o: Op, b: Value) -> Result<Value, String> {
             (Value::Number(a), Value::Number(b)) => Ok(Value::Number(a + b)),
             (Value::String(a), b) => Ok(Value::String(a + b.to_string().as_str())),
             (a, Value::String(b)) => Ok(Value::String(a.to_string() + &b)),
-            (a, b) => Err(format!("Сложение недоступно для {} и {}", ty(&a), ty(&b))),
+            (a, b) => Err(format!(
+                "Нельзя выполнить сложение для типов {} и {}",
+                ty(&a),
+                ty(&b)
+            )),
         },
         Sub | Mul | Div | Mod => {
             let (a, b) = match (a, b) {
                 (Value::Number(a), Value::Number(b)) => (a, b),
-                (a, b) => return Err(format!("Арифметика недоступна для {} и {}", ty(&a), ty(&b))),
+                (a, b) => {
+                    return Err(format!(
+                        "Нельзя выполнить арифметику для типов {} и {}",
+                        ty(&a),
+                        ty(&b)
+                    ));
+                }
             };
             if matches!(o, Div | Mod) && b == 0.0 {
                 return Err("Деление на ноль".into());
@@ -803,7 +864,13 @@ fn binary(a: Value, o: Op, b: Value) -> Result<Value, String> {
             let ord = match (&a, &b) {
                 (Value::Number(a), Value::Number(b)) => a.partial_cmp(b),
                 (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
-                (a, b) => return Err(format!("Сравнение недоступно для {} и {}", ty(a), ty(b))),
+                (a, b) => {
+                    return Err(format!(
+                        "Нельзя выполнить сравнение для типов {} и {}",
+                        ty(a),
+                        ty(b)
+                    ));
+                }
             };
             Ok(Value::Bool(match o {
                 Greater => ord.is_some_and(|x| x.is_gt()),

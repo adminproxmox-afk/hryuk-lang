@@ -23,3 +23,33 @@ jobs:
       - run: cargo check --workspace --locked
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build distributable CLI
+        run: cargo build --release --locked -p hryuk
+      - name: Verify Cargo package contents
+        run: cargo package --locked -p hryuk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hryuk-cli-${{ runner.os }}
+          path: target/release/hryuk${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+
+  vscode-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vscode-extension/package-lock.json
+      - name: Test and package VS Code extension
+        working-directory: vscode-extension
+        run: |
+          npm ci
+          npm test
+          npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hryuk-vscode-extension
+          path: vscode-extension/*.vsix
+          if-no-files-found: error

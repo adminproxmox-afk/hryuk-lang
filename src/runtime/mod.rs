@@ -44,32 +44,49 @@ impl fmt::Debug for Value {
 }
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Number(n) => write!(
-                f,
-                "{}",
-                if n.fract() == 0.0 {
-                    format!("{n:.0}")
-                } else {
-                    n.to_string()
-                }
-            ),
-            Self::String(s) => write!(f, "{s}"),
-            Self::Boolean(b) => write!(f, "{}", if *b { "ИСТИНА" } else { "ЛОЖЬ" }),
-            Self::Null => write!(f, "ПУСТО"),
-            Self::Array(a) => {
-                write!(f, "[")?;
-                for (i, v) in a.borrow().iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{v}")?;
-                }
-                write!(f, "]")
+        format_value(self, f, &mut HashSet::new(), 0)
+    }
+}
+fn format_value(
+    value: &Value,
+    f: &mut fmt::Formatter<'_>,
+    arrays: &mut HashSet<usize>,
+    depth: usize,
+) -> fmt::Result {
+    match value {
+        Value::Number(n) => write!(
+            f,
+            "{}",
+            if n.fract() == 0.0 {
+                format!("{n:.0}")
+            } else {
+                n.to_string()
             }
-            Self::Function(_) => write!(f, "<функция>"),
-            Self::Builtin(_) => write!(f, "<стандартная функция>"),
+        ),
+        Value::String(s) => write!(f, "{s}"),
+        Value::Boolean(b) => write!(f, "{}", if *b { "ИСТИНА" } else { "ЛОЖЬ" }),
+        Value::Null => write!(f, "ПУСТО"),
+        Value::Array(array) => {
+            let identity = Rc::as_ptr(array) as usize;
+            if !arrays.insert(identity) {
+                return write!(f, "<цикл>");
+            }
+            if depth >= 256 {
+                arrays.remove(&identity);
+                return write!(f, "<глубина>");
+            }
+            write!(f, "[")?;
+            for (i, value) in array.borrow().iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                format_value(value, f, arrays, depth + 1)?;
+            }
+            arrays.remove(&identity);
+            write!(f, "]")
         }
+        Value::Function(_) => write!(f, "<функция>"),
+        Value::Builtin(_) => write!(f, "<стандартная функция>"),
     }
 }
 impl Value {
@@ -158,38 +175,7 @@ impl Interpreter {
     pub fn new() -> Self {
         let environments = Rc::new(RefCell::new(Vec::new()));
         let globals = Env::new(None, &environments);
-        for name in [
-            "Длина",
-            "Строка",
-            "Число",
-            "Абсолютное",
-            "Минимум",
-            "Максимум",
-            "Округлить",
-            "Пол",
-            "Потолок",
-            "Тип",
-            "Случайное",
-            "Время",
-            "Ввод",
-            "Добавить",
-            "УдалитьПоследний",
-            "Содержит",
-            "НачинаетсяС",
-            "ЗаканчиваетсяНа",
-            "Разделить",
-            "Объединить",
-            "Заменить",
-            "Найти",
-            "ВерхнийРегистр",
-            "НижнийРегистр",
-            "Обрезать",
-            "ФайлЧитать",
-            "ФайлЗаписать",
-            "ФайлДобавить",
-            "ФайлСуществует",
-            "ФайлУдалить",
-        ] {
+        for &name in crate::stdlib::BUILTIN_NAMES {
             globals.define(name.into(), Value::Builtin(name));
         }
         Self {
@@ -445,10 +431,17 @@ impl Interpreter {
     fn eval(&mut self, x: &Expr, e: Env) -> Result<Value, RuntimeError> {
         match x {
             Expr::Located { expression, span } => {
+                let previous_line = self.current_line;
+                let previous_column = self.current_column;
+                let previous_span = self.current_span;
                 self.current_line = span.line;
                 self.current_column = span.column;
                 self.current_span = *span;
-                self.eval(expression, e)
+                let result = self.eval(expression, e);
+                self.current_line = previous_line;
+                self.current_column = previous_column;
+                self.current_span = previous_span;
+                result
             }
             Expr::Literal(v) => Ok(match v {
                 Literal::Number(n) => Value::Number(*n),
@@ -494,11 +487,28 @@ impl Interpreter {
                 for arg in args {
                     values.push(self.eval(arg, e.clone())?);
                 }
-                self.call(target, values)
+                let previous_line = self.current_line;
+                let previous_column = self.current_column;
+                let previous_span = self.current_span;
+                if let Expr::Located { span, .. } = callee.as_ref() {
+                    self.current_line = span.line;
+                    self.current_column = span.column;
+                    self.current_span = *span;
+                }
+                let result = self.call(target, values);
+                self.current_line = previous_line;
+                self.current_column = previous_column;
+                self.current_span = previous_span;
+                result
             }
             Expr::Index { array, index } => {
                 let arr = self.eval(array, e.clone())?;
                 let idx = self.eval(index, e)?;
+                if let Expr::Located { span, .. } = array.as_ref() {
+                    self.current_line = span.line;
+                    self.current_column = span.column;
+                    self.current_span = *span;
+                }
                 let i = self.index(idx)?;
                 match arr {
                     Value::Array(a) => a
@@ -530,7 +540,7 @@ impl Interpreter {
             Minus | Star | Slash | Percent => {
                 let (x, y) = match (a, b) {
                     (Value::Number(x), Value::Number(y)) => (x, y),
-                    (x, y) => return Err(self.type_error("арифметика", &x, &y)),
+                    (x, y) => return Err(self.type_error("арифметику", &x, &y)),
                 };
                 if matches!(op, Slash | Percent) && y == 0.0 {
                     return Err(self.err("Деление на ноль"));
@@ -591,12 +601,16 @@ impl Interpreter {
                     env.define(n.clone(), v);
                 }
                 let (caller_line, caller_column) = (self.current_line, self.current_column);
+                let (caller_span, caller_source) = (self.current_span, self.current_source.clone());
                 self.call_depth += 1;
                 let execution = self.execute_block(&fun.body, env, false);
                 self.call_depth -= 1;
+                let flow = execution?;
                 self.current_line = caller_line;
                 self.current_column = caller_column;
-                match execution? {
+                self.current_span = caller_span;
+                self.current_source = caller_source;
+                match flow {
                     Flow::Return(value) => Ok(value),
                     Flow::Normal => Ok(Value::Null),
                     _ => Err(self.err("ПРЕРВИ и ПРОДОЛЖАЙ допустимы только внутри цикла")),
@@ -650,6 +664,19 @@ impl Interpreter {
                     left.max(right)
                 }))
             }
+            "Корень" => {
+                self.arity(n, &a, 1)?;
+                let number = self.number(&a[0])?;
+                if number < 0.0 {
+                    return Err(self.err("Корень ожидает неотрицательное число"));
+                }
+                Ok(Value::Number(number.sqrt()))
+            }
+            "Степень" => {
+                self.arity(n, &a, 2)?;
+                let (base, exponent) = (self.number(&a[0])?, self.number(&a[1])?);
+                Ok(Value::Number(base.powf(exponent)))
+            }
             "Округлить" | "Пол" | "Потолок" => {
                 self.arity(n, &a, 1)?;
                 let number = self.number(&a[0])?;
@@ -666,6 +693,9 @@ impl Interpreter {
             "Случайное" => {
                 self.arity(n, &a, 2)?;
                 let (lo, hi) = (self.number(&a[0])?, self.number(&a[1])?);
+                if !lo.is_finite() || !hi.is_finite() {
+                    return Err(self.err("Случайное ожидает конечные границы"));
+                }
                 if lo > hi {
                     return Err(self.err("Случайное: нижняя граница больше верхней"));
                 }
@@ -673,9 +703,13 @@ impl Interpreter {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos() as u64;
-                Ok(Value::Number(
-                    lo + (seed as f64 / u64::MAX as f64) * (hi - lo),
-                ))
+                let fraction = seed as f64 / u64::MAX as f64;
+                let value = if (hi - lo).is_finite() {
+                    lo + fraction * (hi - lo)
+                } else {
+                    lo * (1.0 - fraction) + hi * fraction
+                };
+                Ok(Value::Number(value.clamp(lo, hi)))
             }
             "Время" => {
                 self.arity(n, &a, 0)?;
@@ -711,6 +745,37 @@ impl Interpreter {
                         Err(self.err(&format!("Добавить ждёт массив, получено {}", x.type_name())))
                     }
                 }
+            }
+            "Вставить" => {
+                self.arity(n, &a, 3)?;
+                let Value::Array(array) = &a[0] else {
+                    return Err(self.err(&format!(
+                        "Вставить ждёт массив, получено {}",
+                        a[0].type_name()
+                    )));
+                };
+                let index = self.index(a[1].clone())?;
+                let mut array = array.borrow_mut();
+                if index > array.len() {
+                    return Err(self.err("Индекс вставки за пределами массива"));
+                }
+                array.insert(index, a[2].clone());
+                Ok(Value::Null)
+            }
+            "Удалить" => {
+                self.arity(n, &a, 2)?;
+                let Value::Array(array) = &a[0] else {
+                    return Err(self.err(&format!(
+                        "Удалить ждёт массив, получено {}",
+                        a[0].type_name()
+                    )));
+                };
+                let index = self.index(a[1].clone())?;
+                let mut array = array.borrow_mut();
+                if index >= array.len() {
+                    return Err(self.err("Индекс удаления вне границ массива"));
+                }
+                Ok(array.remove(index))
             }
             "УдалитьПоследний" => {
                 self.arity(n, &a, 1)?;
@@ -786,6 +851,23 @@ impl Interpreter {
                     .map(|byte| text[..byte].chars().count() as f64)
                     .unwrap_or(-1.0);
                 Ok(Value::Number(index))
+            }
+            "Подстрока" => {
+                self.arity(n, &a, 3)?;
+                let Value::String(text) = &a[0] else {
+                    return Err(self.err("Подстрока ожидает строку первым аргументом"));
+                };
+                let start = self.index(a[1].clone())?;
+                let length = self.index(a[2].clone())?;
+                let end = start
+                    .checked_add(length)
+                    .ok_or_else(|| self.err("Диапазон подстроки вне границ"))?;
+                if end > text.chars().count() {
+                    return Err(self.err("Диапазон подстроки вне границ"));
+                }
+                Ok(Value::String(
+                    text.chars().skip(start).take(length).collect(),
+                ))
             }
             "ВерхнийРегистр" | "НижнийРегистр" | "Обрезать" => {
                 self.arity(n, &a, 1)?;

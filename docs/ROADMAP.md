@@ -26,7 +26,8 @@ Keep the current single package for the interpreter and CLI: it already exposes 
 ## Later stages
 
 - [ ] CLI 1.0: richer project commands, source-aware build diagnostics, and integration coverage over the shared library. `init`, `build`, project-directory `run`, `check`, `compile`, and `disasm` exist.
-- [ ] Standard library: documented string operations (search, split, join, replace, case conversion, trimming) and basic file operations (read, write, append, exists, delete) now work in both interpreter and VM; expand array, filesystem, time, and system operations.
+- [x] Standard library baseline: shared builtin-name catalog; documented contracts for all functions; numeric, Unicode string, array mutation, input/time, and UTF-8 file operations match in interpreter and VM.
+- [ ] Additional libraries: add directory/path APIs, richer date/time operations, and process/system integration only when portable contracts and concrete language use cases are defined.
 - [x] Add counted `ДЛЯ ... ОТ ... ДО ...` loops with single-evaluation bounds and `ПРЕРВИ`/`ПРОДОЛЖАЙ` parity across interpreter and VM.
 - [x] Add `ДЛЯ КАЖДОГО` array iteration with single evaluation, fixed initial length, and interpreter/VM behavior parity.
 - [x] Compiler and VM vertical slice: expressions, variables, branches, loops, functions, recursion, closures, arrays, built-ins, `.hbc`, disassembler, and interpreter parity for covered cases.

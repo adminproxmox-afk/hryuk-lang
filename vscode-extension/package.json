@@ -29,7 +29,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Language coloring and static completion are available in Restricted Mode. HRYUK CLI commands require a trusted workspace."
+      "description": "Syntax coloring is available in Restricted Mode. The Rust language service and HRYUK CLI commands require a trusted workspace."
     }
   },
   "main": "./out/extension.js",

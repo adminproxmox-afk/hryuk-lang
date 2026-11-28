@@ -79,7 +79,7 @@ cargo run -- repl
 ### Собрать CLI
 
 ```sh
-cargo build --release -p hryuk
+cargo build --release --locked -p hryuk
 ```
 
 Исполняемый файл появится по пути:
@@ -90,10 +90,25 @@ cargo build --release -p hryuk
 Можно также установить бинарник в Cargo `bin`:
 
 ```sh
-cargo install --path .
+cargo install --path . --locked --force
 ```
 
-После этого Cargo обычно размещает CLI в `~/.cargo/bin` (на Windows — `%USERPROFILE%\.cargo\bin`). Чтобы команда `hryuk` находилась в новом терминале, этот каталог должен входить в `PATH`.
+Если нужен только CLI, Cargo может собрать его прямо из Git, без ручного клонирования:
+
+```sh
+cargo install --git https://github.com/adminproxmox-afk/hryuk-lang --locked --force hryuk
+```
+
+Cargo размещает CLI в `$CARGO_HOME/bin` (по умолчанию `~/.cargo/bin`, на Windows — `%USERPROFILE%\.cargo\bin`). Проверьте установку:
+
+```sh
+hryuk version
+hryuk check examples/hello.hryk
+```
+
+Если `hryuk` не находится, добавьте каталог Cargo `bin` в пользовательский `PATH` и перезапустите терминал и VS Code. В Windows откройте **Изменение переменных среды текущего пользователя → Path → Создать** и добавьте `%USERPROFILE%\.cargo\bin`. В Linux/macOS добавьте `export PATH="$HOME/.cargo/bin:$PATH"` в `~/.profile`, `~/.bashrc` или `~/.zshrc` и откройте новый терминал. В текущем PowerShell можно временно добавить путь командой `$env:Path += ";$env:USERPROFILE\.cargo\bin"`.
+
+При отсутствии Rust/Cargo установите Rust через [rustup.rs](https://rustup.rs/), затем повторите установку. Для ручной установки без Cargo скопируйте собранный бинарник `target/release/hryuk(.exe)` в каталог, уже находящийся в `PATH`.
 
 ## Пример программы
 
@@ -236,12 +251,14 @@ cargo run -- run examples/functions.hryk
 | `Число(значение)` | Преобразование числа или числовой строки в число |
 | `Абсолютное(число)` | Абсолютное значение |
 | `Минимум(a, b)` / `Максимум(a, b)` | Меньшее или большее из двух чисел |
+| `Корень(число)` / `Степень(основание, показатель)` | Квадратный корень и возведение в степень |
 | `Округлить(число)` | Округление до ближайшего целого; половины округляются от нуля |
 | `Пол(число)` / `Потолок(число)` | Округление вниз или вверх до целого |
 | `Тип(значение)` | Имя типа: число, строка, логическое значение, пустота, массив или функция |
 | `Случайное(мин, макс)` | Случайное число в указанном диапазоне |
 | `Добавить(массив, значение)` | Добавить значение в конец массива |
 | `УдалитьПоследний(массив)` | Удалить и вернуть последний элемент массива |
+| `Вставить(массив, индекс, значение)` / `Удалить(массив, индекс)` | Вставить или удалить элемент по индексу |
 
 `Случайное` использует лёгкое начальное значение и не предназначено для криптографии.
 
@@ -256,6 +273,7 @@ cargo run -- run examples/functions.hryk
 | `Объединить(части, разделитель)` | Соединить массив строк |
 | `Заменить(текст, откуда, на)` | Заменить части строки |
 | `Найти(текст, часть)` | Найти индекс или вернуть `-1` |
+| `Подстрока(текст, начало, длина)` | Получить диапазон по Unicode-индексам |
 | `ВерхнийРегистр(текст)` | Перевести в верхний регистр |
 | `НижнийРегистр(текст)` | Перевести в нижний регистр |
 | `Обрезать(текст)` | Удалить пробелы по краям строки |
@@ -275,6 +293,8 @@ cargo run -- run examples/functions.hryk
 | `ФайлУдалить(путь)` | Удалить файл |
 
 Относительные пути файловых функций считаются от рабочей папки процесса. Ошибки операционной системы передаются как runtime-ошибки.
+
+Полные сигнатуры, типы результатов, ошибки и побочные эффекты всех функций описаны в [контракте стандартной библиотеки](docs/STDLIB.md).
 
 ## CLI
 
@@ -316,7 +336,16 @@ version = "0.1.0"
 entry = "src/main.hryk"
 ```
 
-`name` может содержать ASCII-буквы, цифры, дефис и подчёркивание. `entry` должен быть относительным путём внутри проекта. `hryuk init` создаёт `src/main.hryk`.
+`name` может содержать ASCII-буквы, цифры, дефис и подчёркивание. `entry` должен быть относительным путём внутри проекта. Команда `hryuk init hello` создаёт готовый начальный шаблон, не перезаписывая существующие файлы:
+
+```text
+hello/
+├── .gitignore       # исключает target/
+├── README.md        # команды для сборки и запуска
+├── hryuk.toml       # конфигурация проекта
+└── src/
+    └── main.hryk    # программа «Привет из HRYUK!»
+```
 
 ```sh
 hryuk init hello
@@ -381,7 +410,7 @@ code --install-extension vscode-extension/hryuk-language-support-0.1.0.vsix
 | Команда | Действие |
 | --- | --- |
 | `HRYUK: Run File` | Запустить активный `.hryk`/`.hry` в интегрированном терминале |
-| `HRYUK: Check File` | Запустить `hryuk check` и показать доступную диагностику |
+| `HRYUK: Check File` | Запустить `hryuk check`; точные позиции также показывает Language Server |
 | `HRYUK: Compile File` | Создать sibling `.hbc` через CLI |
 | `HRYUK: Run Bytecode` | Запустить активный `.hbc` или выбрать файл |
 | `HRYUK: Stop Execution` | Закрыть терминал расширения и остановить выполнение |
@@ -394,7 +423,7 @@ code --install-extension vscode-extension/hryuk-language-support-0.1.0.vsix
 
 Расширение ищет CLI в родительских каталогах открытого файла и workspace (`target/release`, `target/debug`), в Cargo `bin` и в `PATH`. Точный путь задаётся `hryuk.executablePath`. Подробнее о настройках, подсказках, Workspace Trust и сборке — в [README расширения](vscode-extension/README.md).
 
-Подсветка и статические подсказки доступны в Restricted Mode. Для запуска команд требуется доверенный Workspace Trust. При открытии незнакомого кода не разрешайте выполнение, пока не проверите содержимое проекта.
+Подсветка доступна в Restricted Mode. Language Server и запуск команд требуют доверенного Workspace Trust. При открытии незнакомого кода не разрешайте выполнение, пока не проверите содержимое проекта.
 
 ## Структура репозитория
 
@@ -457,7 +486,7 @@ code --install-extension vscode-extension/hryuk-language-support-0.1.0.vsix
 - `.hbc` — байткод VM, не нативный исполняемый файл.
 - В проектах нет менеджера внешних зависимостей, lockfile и пакетного репозитория.
 - В импортах пока нельзя указывать абсолютные пути, выходить из корня проекта или размещать `ИМПОРТ` внутри функции/блока.
-- VS Code extension имеет подсветку, snippets, CLI commands, базовые completion/hover. Полный LSP, formatter, go-to-definition, references, signature help и source debugger пока отсутствуют.
+- VS Code extension имеет подсветку, snippets, CLI commands и Rust Language Server для диагностики, completion и hover. Formatter, go-to-definition, references, signature help и source debugger пока отсутствуют.
 - Параметры запуска программы не поддерживаются CLI. В HRYUK нет публичного контракта argv.
 - Studio не реализует formatter, split editor, multi-cursor и полноценный language server; остальные текущие границы описаны в [docs/STUDIO.md](docs/STUDIO.md).
 
@@ -465,6 +494,7 @@ code --install-extension vscode-extension/hryuk-language-support-0.1.0.vsix
 
 - [Синтаксис HRYUK](docs/SYNTAX.md)
 - [Формальная грамматика](docs/GRAMMAR.md)
+- [Стандартная библиотека](docs/STDLIB.md)
 - [CLI и байткод-компилятор](docs/COMPILER.md)
 - [Формат проектов](docs/PROJECTS.md)
 - [HRYUK Studio](docs/STUDIO.md)

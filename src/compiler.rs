@@ -604,12 +604,38 @@ impl Compiler {
                 for arg in args {
                     self.compile_expr(f, arg, loc)?;
                 }
-                self.emit(f, Op::Call(args.len()), loc);
+                let previous_span = self.current_span;
+                let call_loc = match callee.as_ref() {
+                    Expr::Located { span, .. } => Some(*span),
+                    _ => None,
+                };
+                if let Some(span) = call_loc {
+                    self.current_span = span;
+                }
+                self.emit(
+                    f,
+                    Op::Call(args.len()),
+                    call_loc.map_or(loc, |span| (span.line, span.column)),
+                );
+                self.current_span = previous_span;
             }
             Expr::Index { array, index } => {
                 self.compile_expr(f, array, loc)?;
                 self.compile_expr(f, index, loc)?;
-                self.emit(f, Op::GetIndex, loc);
+                let previous_span = self.current_span;
+                let index_span = match array.as_ref() {
+                    Expr::Located { span, .. } => Some(*span),
+                    _ => None,
+                };
+                if let Some(span) = index_span {
+                    self.current_span = span;
+                }
+                self.emit(
+                    f,
+                    Op::GetIndex,
+                    index_span.map_or(loc, |span| (span.line, span.column)),
+                );
+                self.current_span = previous_span;
             }
         }
         Ok(())

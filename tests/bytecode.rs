@@ -13,6 +13,21 @@ fn compare(source: &str) -> Vec<String> {
     actual
 }
 
+fn compare_error(source: &str) -> String {
+    let ast = Parser::new(Lexer::tokenize(source).unwrap())
+        .parse()
+        .unwrap();
+    let interpreted = Interpreter::new().interpret(&ast).unwrap_err();
+    let bytecode = Compiler::compile(&ast).unwrap();
+    let actual = Vm::new(bytecode).run().unwrap_err();
+    assert_eq!(actual.message, interpreted.message, "source: {source}");
+    assert_eq!(actual.line, interpreted.line, "source: {source}");
+    assert_eq!(actual.column, interpreted.column, "source: {source}");
+    assert_eq!(actual.start, interpreted.start, "source: {source}");
+    assert_eq!(actual.end, interpreted.end, "source: {source}");
+    actual.message
+}
+
 #[test]
 fn arithmetic_conditions_and_short_circuit_match_interpreter() {
     assert_eq!(
@@ -83,6 +98,123 @@ fn string_standard_library_matches_interpreter_and_vm() {
 }
 
 #[test]
+fn empty_arrays_unicode_strings_and_rounding_match_interpreter_and_vm() {
+    assert_eq!(
+        compare(
+            "ЧЕЛ пустой = []\nКРИК Длина(пустой)\nКРИК Тип(пустой)\nКРИК УдалитьПоследний(пустой)\nКРИК Длина(\"ёж🙂\")\nКРИК Найти(\"ёж🙂\", \"🙂\")\nКРИК \"ёж🙂\"[1]\nКРИК Округлить(2.5)\nКРИК Округлить(-2.5)\nКРИК Пол(-2.2)\nКРИК Потолок(-2.2)"
+        ),
+        ["0", "массив", "ПУСТО", "3", "2", "ж", "3", "-3", "-3", "-2"]
+    );
+    assert_eq!(
+        compare("ДЛЯ КАЖДОГО x В []\nКРИК x\nКОНЕЦ\nКРИК \"готово\""),
+        ["готово"]
+    );
+}
+
+#[test]
+fn indexed_array_insert_and_remove_match_interpreter_and_vm() {
+    assert_eq!(
+        compare(
+            "ЧЕЛ числа = []\nВставить(числа, 0, 2)\nВставить(числа, 0, 1)\nВставить(числа, Длина(числа), 3)\nКРИК числа\nКРИК Удалить(числа, 1)\nКРИК числа\nКРИК Удалить(числа, 0)\nКРИК Удалить(числа, 0)\nКРИК Длина(числа)"
+        ),
+        ["[1, 2, 3]", "2", "[1, 3]", "1", "3", "0"]
+    );
+}
+
+#[test]
+fn additional_math_and_unicode_substring_functions_match_interpreter_and_vm() {
+    assert_eq!(
+        compare(
+            "КРИК Корень(9)\nКРИК Степень(2, 3)\nКРИК Подстрока(\"ёж🙂\", 1, 2)\nКРИК Подстрока(\"ёж🙂\", 3, 0)"
+        ),
+        ["3", "8", "ж🙂", ""]
+    );
+    assert!(compare_error("КРИК Корень(-1)").contains("неотрицательное число"));
+    assert!(compare_error("КРИК Подстрока(\"abc\", 2, 2)").contains("вне границ"));
+    assert!(compare_error("КРИК Подстрока(\"abc\", -1, 1)").contains("Индекс должен"));
+}
+
+#[test]
+fn random_requires_finite_ordered_bounds_and_stays_in_range() {
+    for source in [
+        "КРИК Случайное(Число(\"NaN\"), 1)",
+        "КРИК Случайное(Число(\"inf\"), 1)",
+        "КРИК Случайное(2, 1)",
+    ] {
+        assert!(!compare_error(source).is_empty(), "source: {source}");
+    }
+
+    let source = "КРИК Случайное(-Число(\"1e308\"), Число(\"1e308\"))";
+    let ast = Parser::new(Lexer::tokenize(source).unwrap())
+        .parse()
+        .unwrap();
+    let interpreted = Interpreter::new().interpret(&ast).unwrap()[0]
+        .parse::<f64>()
+        .unwrap();
+    let vm = Vm::new(Compiler::compile(&ast).unwrap()).run().unwrap()[0]
+        .parse::<f64>()
+        .unwrap();
+    assert!((-1e308..=1e308).contains(&interpreted));
+    assert!((-1e308..=1e308).contains(&vm));
+}
+
+#[test]
+fn builtins_registered_in_both_engines_match_the_shared_catalog() {
+    let source = hryuk::stdlib::BUILTIN_NAMES
+        .iter()
+        .map(|name| format!("КРИК {name}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        compare(&source),
+        vec!["<стандартная функция>"; hryuk::stdlib::BUILTIN_NAMES.len()]
+    );
+}
+
+#[test]
+fn string_conversion_and_printing_handle_recursive_arrays() {
+    assert_eq!(
+        compare("ЧЕЛ цикл = []\nДобавить(цикл, цикл)\nКРИК цикл\nКРИК Строка(цикл)"),
+        ["[<цикл>]", "[<цикл>]"]
+    );
+}
+
+#[test]
+fn runtime_type_and_index_errors_match_interpreter_and_vm() {
+    for source in [
+        "КРИК Длина(42)",
+        "Добавить(42, 1)",
+        "УдалитьПоследний(ИСТИНА)",
+        "Число(ИСТИНА)",
+        "КРИК Минимум(1, \"два\")",
+        "ЧЕЛ пустой = []\nКРИК пустой[0]",
+        "ЧЕЛ один = [7]\nКРИК один[-1]",
+        "КРИК \"я\"[1]",
+        "КРИК 1 + ИСТИНА",
+        "КРИК 1 - ИСТИНА",
+        "КРИК ИСТИНА < 2",
+        "ЧЕЛ пустой = []\nВставить(пустой, 1, 7)",
+        "ЧЕЛ пустой = []\nКРИК Удалить(пустой, 0)",
+        "ЧЕЛ один = [7]\nВставить(один, 2, 8)",
+    ] {
+        assert!(!compare_error(source).is_empty(), "source: {source}");
+    }
+}
+
+#[test]
+fn nested_function_errors_keep_the_original_location_in_both_engines() {
+    let source =
+        "ФУНКЦИЯ глубже()\nКРИК Длина(42)\nКОНЕЦ\nФУНКЦИЯ вызвать()\nглубже()\nКОНЕЦ\nвызвать()";
+    assert!(compare_error(source).contains("Длина ждёт строку или массив"));
+
+    let caught = "ФУНКЦИЯ упасть()\nКРИК Длина(42)\nКОНЕЦ\nПОПЫТКА\nупасть()\nСПАСАЙСЯ ошибка\nКРИК ошибка\nКОНЕЦ\nКРИК \"после\"";
+    assert_eq!(
+        compare(caught),
+        ["Длина ждёт строку или массив, получено число", "после"]
+    );
+}
+
+#[test]
 fn file_standard_library_matches_interpreter_and_vm() {
     let path = std::env::temp_dir().join(format!(
         "hryuk-stdlib-{}-{}.txt",
@@ -130,7 +262,7 @@ fn vm_console_prompts_for_input_and_streams_output() {
         prompt_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
         "Имя?"
     );
-    answer_tx.send("Вася".into()).unwrap();
+    answer_tx.send("Вася  ".into()).unwrap();
     assert_eq!(
         output_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
         "Вася"

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { execFile } from 'node:child_process';
+import { spawn, ChildProcessWithoutNullStreams } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -8,47 +9,89 @@ import * as os from 'node:os';
 const execFileAsync = promisify(execFile);
 const diagnosticCollection = vscode.languages.createDiagnosticCollection('hryuk');
 const output = vscode.window.createOutputChannel('HRYUK');
-const languageKeywords = [
-  'КРИК', 'ЧЕЛ', 'ЕСЛИ', 'ТОГДА', 'ИНАЧЕ', 'КОНЕЦ', 'ПОКА', 'ФУНКЦИЯ', 'ВЕРНИ',
-  'ПРЕРВИ', 'ПРОДОЛЖАЙ', 'АХУЕТЬ', 'ПЕРЕПОЛОХ', 'ПОПЫТКА', 'СПАСАЙСЯ',
-  'НАЧАЛЬНИК', 'ДЛЯ', 'ОТ', 'ДО', 'КАЖДОГО', 'В', 'ИМПОРТ', 'И', 'ИЛИ', 'НЕ',
-  'ИСТИНА', 'ЛОЖЬ', 'ПУСТО'
-];
-const builtins = new Map([
-  ['Длина', 'Длина(value) — количество элементов или символов.'],
-  ['Строка', 'Строка(value) — преобразует значение в строку.'],
-  ['Число', 'Число(value) — преобразует число или числовую строку в число.'],
-  ['Абсолютное', 'Абсолютное(number) — абсолютное значение числа.'],
-  ['Минимум', 'Минимум(a, b) — меньшее из двух чисел.'],
-  ['Максимум', 'Максимум(a, b) — большее из двух чисел.'],
-  ['Округлить', 'Округлить(number) — округляет до ближайшего целого; половины от нуля.'],
-  ['Пол', 'Пол(number) — округляет вниз до целого.'],
-  ['Потолок', 'Потолок(number) — округляет вверх до целого.'],
-  ['Тип', 'Тип(value) — возвращает имя типа: число, строка, логическое значение, пустота, массив или функция.'],
-  ['Случайное', 'Случайное(min, max) — случайное число в диапазоне.'],
-  ['Время', 'Время() — текущее время Unix в секундах.'],
-  ['Ввод', 'Ввод([prompt]) — читает строку из консоли.'],
-  ['Добавить', 'Добавить(array, value) — добавляет элемент в массив.'],
-  ['УдалитьПоследний', 'УдалитьПоследний(array) — удаляет последний элемент.'],
-  ['Содержит', 'Содержит(text, part) — проверяет вхождение подстроки.'],
-  ['НачинаетсяС', 'НачинаетсяС(text, prefix) — проверяет начало строки.'],
-  ['ЗаканчиваетсяНа', 'ЗаканчиваетсяНа(text, suffix) — проверяет конец строки.'],
-  ['Разделить', 'Разделить(text, separator) — делит строку на массив.'],
-  ['Объединить', 'Объединить(parts, separator) — соединяет строки массива.'],
-  ['Заменить', 'Заменить(text, from, to) — заменяет часть строки.'],
-  ['Найти', 'Найти(text, part) — индекс подстроки или -1.'],
-  ['ВерхнийРегистр', 'ВерхнийРегистр(text) — переводит строку в верхний регистр.'],
-  ['НижнийРегистр', 'НижнийРегистр(text) — переводит строку в нижний регистр.'],
-  ['Обрезать', 'Обрезать(text) — убирает пробелы по краям строки.'],
-  ['ФайлЧитать', 'ФайлЧитать(path) — читает текстовый файл.'],
-  ['ФайлЗаписать', 'ФайлЗаписать(path, text) — записывает текст в файл.'],
-  ['ФайлДобавить', 'ФайлДобавить(path, text) — добавляет текст в файл.'],
-  ['ФайлСуществует', 'ФайлСуществует(path) — проверяет наличие файла.'],
-  ['ФайлУдалить', 'ФайлУдалить(path) — удаляет файл.']
-]);
-
 let runTerminal: vscode.Terminal | undefined;
 let runTerminalExit: vscode.Disposable | undefined;
+type LspProcess = ChildProcessWithoutNullStreams;
+let languageServer: LspProcess | undefined;
+let lspBuffer = Buffer.alloc(0);
+let lspId = 0;
+const lspPending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+
+function lspSend(message: unknown): void {
+  if (!languageServer?.stdin.writable) return;
+  const body = Buffer.from(JSON.stringify(message), 'utf8');
+  languageServer.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);
+  languageServer.stdin.write(body);
+}
+
+function lspRequest(method: string, params: unknown): Promise<any> {
+  const id = ++lspId;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { lspPending.delete(id); reject(new Error(`LSP request timed out: ${method}`)); }, 8000);
+    lspPending.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject });
+    lspSend({ jsonrpc: '2.0', id, method, params });
+  });
+}
+
+async function ensureLanguageServer(): Promise<boolean> {
+  if (languageServer && languageServer.exitCode === null) return true;
+  const command = await ensureCli();
+  if (!command || !await requireWorkspaceTrust()) return false;
+  languageServer = spawn(command, ['lsp'], { stdio: 'pipe' });
+  const child = languageServer;
+  lspBuffer = Buffer.alloc(0);
+  child.stderr.on('data', (data: Buffer) => output.append(data.toString()));
+  child.on('error', error => output.appendLine(`Ошибка запуска HRYUK Language Server: ${error.message}`));
+  child.stdout.on('data', (data: Buffer) => {
+    lspBuffer = Buffer.concat([lspBuffer, data]);
+    while (true) {
+      const boundary = lspBuffer.indexOf('\r\n\r\n');
+      if (boundary < 0) break;
+      const header = lspBuffer.subarray(0, boundary).toString('ascii');
+      const length = Number(header.match(/content-length:\s*(\d+)/i)?.[1]);
+      if (!Number.isFinite(length) || length < 0 || length > 16 * 1024 * 1024) { child.kill(); return; }
+      if (lspBuffer.length < boundary + 4 + length) break;
+      const body = lspBuffer.subarray(boundary + 4, boundary + 4 + length).toString('utf8');
+      lspBuffer = lspBuffer.subarray(boundary + 4 + length);
+      try {
+        const message = JSON.parse(body) as { id?: number; result?: unknown; error?: { message: string }; method?: string; params?: any };
+        if (typeof message.id === 'number') {
+          const pending = lspPending.get(message.id);
+          if (pending) { lspPending.delete(message.id); message.error ? pending.reject(new Error(message.error.message)) : pending.resolve(message.result); }
+        } else if (message.method === 'textDocument/publishDiagnostics') {
+          const uri = vscode.Uri.parse(message.params.uri);
+          const diagnostics = (message.params.diagnostics ?? []).map((item: any) => {
+            const range = new vscode.Range(item.range.start.line, item.range.start.character, item.range.end.line, item.range.end.character);
+            return new vscode.Diagnostic(range, item.message, item.severity === 2 ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error);
+          });
+          diagnosticCollection.set(uri, diagnostics);
+        }
+      } catch (error) { output.appendLine(`Некорректный ответ Language Server: ${String(error)}`); }
+    }
+  });
+  child.on('exit', () => {
+    if (languageServer === child) languageServer = undefined;
+    for (const pending of lspPending.values()) pending.reject(new Error('HRYUK language service stopped'));
+    lspPending.clear();
+  });
+  try {
+    await lspRequest('initialize', { processId: process.pid, rootUri: vscode.workspace.workspaceFolders?.[0]?.uri.toString() ?? null, capabilities: {} });
+    lspSend({ jsonrpc: '2.0', method: 'initialized', params: {} });
+    for (const document of vscode.workspace.textDocuments) if (isSource(document)) syncDocument(document, true);
+    return true;
+  } catch (error) {
+    output.appendLine(`Не удалось запустить диагностику HRYUK: ${String(error)}`);
+    child.kill();
+    return false;
+  }
+}
+
+function syncDocument(document: vscode.TextDocument, opened = false): void {
+  if (!languageServer || !isSource(document)) return;
+  const textDocument = { uri: document.uri.toString(), languageId: 'hryuk', version: document.version };
+  if (opened) lspSend({ jsonrpc: '2.0', method: 'textDocument/didOpen', params: { textDocument: { ...textDocument, text: document.getText() } } });
+  else lspSend({ jsonrpc: '2.0', method: 'textDocument/didChange', params: { textDocument, contentChanges: [{ text: document.getText() }] } });
+}
 
 function isSource(document: vscode.TextDocument): boolean {
   return document.languageId === 'hryuk' && ['hry', 'hryk'].includes(path.extname(document.fileName).slice(1));
@@ -194,18 +237,12 @@ function activeProjectRoot(): string | undefined {
   return undefined;
 }
 
-function extractLocation(text: string): { line: number; column: number } | undefined {
-  const match = text.match(/\bat\s+(\d+):(\d+)\b/);
-  if (!match) return undefined;
-  return { line: Math.max(0, Number(match[1]) - 1), column: Math.max(0, Number(match[2]) - 1) };
-}
-
 async function checkFile(document = sourceDocument()): Promise<void> {
   if (!document) return;
   if (!await requireWorkspaceTrust()) return;
   const command = await ensureCli();
   if (!command) return;
-  diagnosticCollection.delete(document.uri);
+  await document.save();
   output.appendLine(`> ${command} check ${document.fileName}`);
   try {
     const result = await execFileAsync(command, ['check', document.fileName], { cwd: path.dirname(document.fileName), encoding: 'utf8' });
@@ -216,11 +253,6 @@ async function checkFile(document = sourceDocument()): Promise<void> {
     const e = error as Error & { stdout?: string; stderr?: string };
     const text = `${e.stdout ?? ''}${e.stderr ?? ''}${e.message}`;
     output.appendLine(text);
-    const location = extractLocation(text);
-    if (location) {
-      const range = new vscode.Range(location.line, location.column, location.line, location.column + 1);
-      diagnosticCollection.set(document.uri, [new vscode.Diagnostic(range, text.split(/\r?\n/)[0], vscode.DiagnosticSeverity.Error)]);
-    }
     vscode.window.showErrorMessage('HRYUK: проверка завершилась с ошибками. Подробности — в панели Output → HRYUK.');
   }
 }
@@ -267,11 +299,13 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   command('hryuk.runFile', async () => {
     const document = sourceDocument(); if (!document) return;
+    if (!await document.save()) return;
     await sendCli(['run', document.fileName], path.dirname(document.fileName));
   });
   command('hryuk.checkFile', async () => checkFile());
   command('hryuk.compileFile', async () => {
     const document = sourceDocument(); if (!document) return;
+    if (!await document.save()) return;
     await sendCli(['compile', document.fileName], path.dirname(document.fileName), 'compilerPath');
   });
   command('hryuk.runBytecode', async () => {
@@ -302,31 +336,48 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   context.subscriptions.push(vscode.languages.registerCompletionItemProvider('hryuk', {
-    provideCompletionItems(document, position) {
-      const prefix = document.lineAt(position.line).text.slice(0, position.character);
-      const word = prefix.match(/[\p{L}_][\p{L}\p{N}_]*$/u)?.[0] ?? '';
-      return [...languageKeywords, ...builtins.keys()].filter(value => value.toLocaleLowerCase().startsWith(word.toLocaleLowerCase())).map(value => {
-        const item = new vscode.CompletionItem(value, builtins.has(value) ? vscode.CompletionItemKind.Function : vscode.CompletionItemKind.Keyword);
-        item.detail = builtins.get(value) ?? 'Ключевое слово HRYUK';
-        return item;
-      });
+    async provideCompletionItems(document, position) {
+      if (!await ensureLanguageServer()) return [];
+      syncDocument(document, false);
+      try {
+        const result = await lspRequest('textDocument/completion', { textDocument: { uri: document.uri.toString() }, position });
+        return (result?.items ?? []).map((entry: any) => {
+          const item = new vscode.CompletionItem(entry.label, entry.kind === 3 ? vscode.CompletionItemKind.Function : entry.kind === 14 ? vscode.CompletionItemKind.Keyword : vscode.CompletionItemKind.Variable);
+          item.detail = entry.detail;
+          item.insertText = entry.insertText ? new vscode.SnippetString(entry.insertText) : entry.label;
+          return item;
+        });
+      } catch (error) { output.appendLine(`Автодополнение HRYUK: ${String(error)}`); return []; }
+    }
+  }, '.', '('));
+  context.subscriptions.push(vscode.languages.registerHoverProvider('hryuk', {
+    async provideHover(document, position) {
+      if (!await ensureLanguageServer()) return undefined;
+      syncDocument(document, false);
+      try {
+        const result = await lspRequest('textDocument/hover', { textDocument: { uri: document.uri.toString() }, position });
+        const value = result?.contents?.value;
+        return value ? new vscode.Hover(new vscode.MarkdownString(value)) : undefined;
+      } catch (error) { output.appendLine(`Подсказка HRYUK: ${String(error)}`); return undefined; }
     }
   }));
-  context.subscriptions.push(vscode.languages.registerHoverProvider('hryuk', {
-    provideHover(document, position) {
-      const range = document.getWordRangeAtPosition(position, /[\p{L}_][\p{L}\p{N}_]*/u);
-      const word = range && document.getText(range);
-      const description = word && builtins.get(word);
-      return description ? new vscode.Hover(new vscode.MarkdownString(`\`${word}\`\n\n${description}`), range) : undefined;
-    }
+  context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(document => {
+    if (isSource(document)) void ensureLanguageServer().then(started => { if (started) syncDocument(document, true); });
+  }));
+  context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => syncDocument(event.document)));
+  context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(document => {
+    if (languageServer && isSource(document)) lspSend({ jsonrpc: '2.0', method: 'textDocument/didClose', params: { textDocument: { uri: document.uri.toString() } } });
   }));
   context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document => {
+    if (languageServer && isSource(document)) lspSend({ jsonrpc: '2.0', method: 'textDocument/didSave', params: { textDocument: { uri: document.uri.toString() }, text: document.getText() } });
     if (isSource(document) && vscode.workspace.getConfiguration('hryuk').get('checkOnSave', false)) void checkFile(document);
   }));
+  for (const document of vscode.workspace.textDocuments) if (isSource(document)) void ensureLanguageServer().then(started => { if (started) syncDocument(document, true); });
   context.subscriptions.push(diagnosticCollection, output);
 }
 
 export function deactivate(): void {
+  languageServer?.kill();
   runTerminal?.dispose();
   runTerminalExit?.dispose();
   diagnosticCollection.dispose();

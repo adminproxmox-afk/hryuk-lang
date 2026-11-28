@@ -19,6 +19,13 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("repl") => repl(),
+        Some("lsp") => match hryuk::language_service::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("LSP error: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Some("init") => {
             let root = args
                 .get(1)
@@ -73,7 +80,7 @@ fn main() -> ExitCode {
                 let bytecode = match Bytecode::from_bytes(&bytes) {
                     Ok(code) => code,
                     Err(e) => {
-                        eprintln!("Bytecode error: {e}");
+                        eprintln!("Ошибка байткода: {e}");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -101,7 +108,7 @@ fn main() -> ExitCode {
                 let bytecode = match Bytecode::from_bytes(&bytes) {
                     Ok(code) => code,
                     Err(e) => {
-                        eprintln!("Bytecode error: {e}");
+                        eprintln!("Ошибка байткода: {e}");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -133,7 +140,7 @@ fn main() -> ExitCode {
                 Ok(t) => t,
                 Err(e) => {
                     print_source_diagnostic(
-                        "Lexer error",
+                        "Ошибка лексера",
                         &e.to_string(),
                         &source,
                         e.line,
@@ -163,7 +170,7 @@ fn main() -> ExitCode {
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
-                        eprintln!("Source error: {e}");
+                        eprintln!("Ошибка исходного кода: {e}");
                         ExitCode::FAILURE
                     }
                 },
@@ -204,8 +211,13 @@ fn main() -> ExitCode {
                                 .as_ref()
                                 .and_then(|path| fs::read_to_string(path).ok());
                             let label = e.source.as_ref().map_or_else(
-                                || "Compile error".to_owned(),
-                                |path| format!("Compile error in {}", path.display()),
+                                || "Ошибка компиляции (Compile error)".to_owned(),
+                                |path| {
+                                    format!(
+                                        "Ошибка компиляции (Compile error in {})",
+                                        path.display()
+                                    )
+                                },
                             );
                             print_source_diagnostic_range(
                                 &label,
@@ -219,7 +231,7 @@ fn main() -> ExitCode {
                         }
                     },
                     Err(e) => {
-                        eprintln!("Source error: {e}");
+                        eprintln!("Ошибка исходного кода: {e}");
                         ExitCode::FAILURE
                     }
                 },
@@ -266,7 +278,7 @@ fn main() -> ExitCode {
                         }
                     }
                     Err(e) => {
-                        eprintln!("Source error: {e}");
+                        eprintln!("Ошибка исходного кода: {e}");
                         ExitCode::FAILURE
                     }
                 },
@@ -285,9 +297,9 @@ fn print_source_diagnostic(label: &str, message: &str, source: &str, line: usize
 
 fn print_vm_diagnostic(message: &str, source: Option<&std::path::Path>) {
     if let Some(source) = source {
-        eprintln!("VM error in {}: {message}", source.display());
+        eprintln!("Ошибка VM (VM error in {}): {message}", source.display());
     } else {
-        eprintln!("VM error: {message}");
+        eprintln!("Ошибка VM (VM error): {message}");
     }
 }
 
@@ -313,7 +325,7 @@ fn print_source_diagnostic_range(
 
 fn print_help() {
     println!(
-        "HRYUK — язык программирования\n\nИспользование:\n  hryuk init [каталог]         Создать проект\n  hryuk build [каталог]        Собрать проект в target/<имя>.hbc\n  hryuk run <файл.hryk|файл.hbc> Выполнить исходник или байткод\n  hryuk compile <файл.hryk> [-o файл.hbc]\n  hryuk check <файл.hryk>      Проверить поддерживаемость и синтаксис\n  hryuk disasm <файл.hbc>      Показать инструкции\n  hryuk tokens <файл.hryk>     Показать токены\n  hryuk ast <файл.hryk>        Вывести AST\n  hryuk repl                   Открыть REPL\n  hryuk version                Показать версию\n  hryuk help                   Показать справку"
+        "HRYUK — язык программирования\n\nИспользование:\n  hryuk init [каталог]         Создать проект\n  hryuk build [каталог]        Собрать проект в target/<имя>.hbc\n  hryuk run <файл.hryk|файл.hbc> Выполнить исходник или байткод\n  hryuk compile <файл.hryk> [-o файл.hbc]\n  hryuk check <файл.hryk>      Проверить поддерживаемость и синтаксис\n  hryuk disasm <файл.hbc>      Показать инструкции\n  hryuk tokens <файл.hryk>     Показать токены\n  hryuk ast <файл.hryk>        Вывести AST\n  hryuk repl                   Открыть REPL\n  hryuk lsp                    Запустить Language Server для редактора\n  hryuk version                Показать версию\n  hryuk help                   Показать справку"
     );
 }
 
@@ -364,7 +376,7 @@ fn repl() -> ExitCode {
         let tokens = match Lexer::tokenize(input) {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("Lexer error: {e}");
+                eprintln!("Ошибка лексера: {e}");
                 continue;
             }
         };

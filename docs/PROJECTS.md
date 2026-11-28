@@ -1,6 +1,31 @@
-# Projects
+# Проекты HRYUK
 
-The CLI supports a small single-entry project format. A project contains `hryuk.toml` and an entry source file:
+HRYUK поддерживает проект из одного манифеста, точки входа и исходных файлов. Проекты не используют внешние зависимости и не собираются в нативный исполняемый файл: результат `build` — байткод `.hbc` для HRYUK VM.
+
+## Создать проект
+
+```sh
+hryuk init hello
+cd hello
+hryuk check src/main.hryk
+hryuk run .
+hryuk build .
+```
+
+`hryuk init <каталог>` создаёт шаблон:
+
+```text
+hello/
+├── .gitignore
+├── README.md
+├── hryuk.toml
+└── src/
+    └── main.hryk
+```
+
+Шаблон не перезаписывает существующий `hryuk.toml`, `README.md`, `.gitignore` или `src/main.hryk`; в таком случае команда сообщает имя занятого файла. Имя пакета формируется из имени каталога, заменяя недопустимые символы дефисами.
+
+## Манифест
 
 ```toml
 [package]
@@ -9,21 +34,48 @@ version = "0.1.0"
 entry = "src/main.hryk"
 ```
 
-`name` accepts ASCII letters, digits, `-`, and `_`. `entry` must be a relative path inside the project. The build output is `target/<name>.hbc`; HRYUK packages bytecode and does not claim to produce a native executable.
+- `name` может содержать ASCII-буквы, цифры, `-` и `_`.
+- `version` — непустая строка.
+- `entry` — относительный путь внутри каталога проекта.
+- Неизвестные, повторные и отсутствующие поля приводят к ошибке.
+
+Пока разрешена только секция `[package]`. Манифест не поддерживает списки зависимостей, параметры компиляции или пользовательские scripts.
+
+## Команды проекта
 
 ```sh
-hryuk init ./hello
-hryuk build ./hello
-hryuk run ./hello
+hryuk check hello/src/main.hryk
+hryuk build hello
+hryuk run hello
 ```
 
-`run` on a project directory builds the bytecode and executes it with the VM. `build` can also be run without a path from the project root. Project dependencies, module imports, and lockfiles are not implemented yet.
+Из каталога проекта `hryuk build` без аргумента использует текущий каталог. `hryuk run <каталог>` собирает проект и сразу запускает результат на VM. `build` сохраняет байткод в `target/<name>.hbc`; каталог `target/` добавлен в шаблонный `.gitignore`.
 
-Source files may use `.hryk` (canonical) or `.hry` and import either source extension relative to their own location:
+## Модули
+
+Исходники `.hryk` и `.hry` могут импортировать друг друга относительными путями от файла-импортёра:
 
 ```hryk
 ИМПОРТ "lib/math.hryk"
 КРИК сложить(20, 22)
 ```
 
-The shared source loader expands imports once for project builds and direct `run`, `check`, and `compile` commands. It rejects cycles, absolute import paths, unsupported file extensions, and canonical paths that leave the entry directory (or project root during project builds). Imports inside function or control-flow bodies are not supported; imports are top-level declarations.
+Загрузчик включает модуль один раз и обнаруживает циклы. Импорт должен быть на верхнем уровне файла. Абсолютные пути, неизвестные расширения и выход через `..` за каталог точки входа (или корень проекта при `build`) запрещены. Проектный loader используется командами `run`, `check`, `compile`, `build` и Language Server для анализа текущего буфера с импортами.
+
+## Установка CLI
+
+Из корня репозитория можно собрать CLI командой `cargo build --release --locked -p hryuk` или установить в Cargo `bin` командой `cargo install --path . --locked --force`. Проверка установки:
+
+```sh
+hryuk version
+hryuk check examples/hello.hryk
+```
+
+На Windows путь `%USERPROFILE%\.cargo\bin` должен входить в пользовательский `PATH`; после изменения перезапустите терминал и VS Code. Подробная установка для Windows/Linux/macOS приведена в [главном README](../README.md#установка-и-быстрый-старт).
+
+## Ограничения
+
+- Формат проектов минимальный и пока не имеет lockfile, менеджера пакетов, registry, dependency resolution или скриптов проекта.
+- Импорты только статические и только на верхнем уровне файла.
+- Байткод `.hbc` запускается HRYUK VM и не является native binary.
+- `hryuk check` обнаруживает ошибки лексера, синтаксиса, разрешения имён и компиляции, но не запускает код; runtime-ошибки типов, ввода и файлов выявляются при исполнении.

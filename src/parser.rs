@@ -167,7 +167,7 @@ impl Parser {
             return Ok(StmtKind::Print(self.expression()?));
         }
         if self.take(&TokenKind::Let) {
-            let name = self.identifier("Expected variable name after ЧЕЛ")?;
+            let name = self.identifier("После ЧЕЛ ожидалось имя переменной")?;
             return Ok(StmtKind::Let(
                 name,
                 if self.take(&TokenKind::Equal) {
@@ -179,7 +179,7 @@ impl Parser {
         }
         if self.take(&TokenKind::If) {
             let condition = self.expression()?;
-            self.consume(&TokenKind::Then, "Expected ТОГДА after condition")?;
+            self.consume(&TokenKind::Then, "После условия ожидалось ТОГДА")?;
             self.require_line_end()?;
             let then_branch = self.block(&[TokenKind::Else, TokenKind::End])?;
             let else_branch = if self.take(&TokenKind::Else) {
@@ -188,7 +188,7 @@ impl Parser {
             } else {
                 Vec::new()
             };
-            self.consume(&TokenKind::End, "Expected КОНЕЦ after ЕСЛИ")?;
+            self.consume(&TokenKind::End, "После ЕСЛИ ожидалось КОНЕЦ")?;
             return Ok(StmtKind::If {
                 condition,
                 then_branch,
@@ -199,7 +199,7 @@ impl Parser {
             let condition = self.expression()?;
             self.require_line_end()?;
             let body = self.block(&[TokenKind::End])?;
-            self.consume(&TokenKind::End, "Expected КОНЕЦ after ПОКА")?;
+            self.consume(&TokenKind::End, "После ПОКА ожидалось КОНЕЦ")?;
             return Ok(StmtKind::While { condition, body });
         }
         if self.take(&TokenKind::For) {
@@ -232,21 +232,27 @@ impl Parser {
             });
         }
         if self.take(&TokenKind::Function) {
-            let name = self.identifier("Expected function name")?;
-            self.consume(&TokenKind::LeftParen, "Expected '(' after function name")?;
+            let name = self.identifier("Ожидалось имя функции")?;
+            self.consume(
+                &TokenKind::LeftParen,
+                "После имени функции ожидалась открывающая скобка",
+            )?;
             let mut params = Vec::new();
             if !self.check(&TokenKind::RightParen) {
                 loop {
-                    params.push(self.identifier("Expected parameter name")?);
+                    params.push(self.identifier("Ожидалось имя параметра")?);
                     if !self.take(&TokenKind::Comma) {
                         break;
                     }
                 }
             }
-            self.consume(&TokenKind::RightParen, "Expected ')' after parameters")?;
+            self.consume(
+                &TokenKind::RightParen,
+                "После параметров ожидалась закрывающая скобка",
+            )?;
             self.require_line_end()?;
             let body = self.block(&[TokenKind::End])?;
-            self.consume(&TokenKind::End, "Expected КОНЕЦ after ФУНКЦИЯ")?;
+            self.consume(&TokenKind::End, "После ФУНКЦИЯ ожидалось КОНЕЦ")?;
             return Ok(StmtKind::Function { name, params, body });
         }
         if self.take(&TokenKind::Return) {
@@ -281,11 +287,11 @@ impl Parser {
         if self.take(&TokenKind::Try) {
             self.require_line_end()?;
             let body = self.block(&[TokenKind::Catch, TokenKind::End])?;
-            self.consume(&TokenKind::Catch, "Expected СПАСАЙСЯ in error handler")?;
-            let name = self.identifier("Expected error variable after СПАСАЙСЯ")?;
+            self.consume(&TokenKind::Catch, "В обработчике ошибки ожидалось СПАСАЙСЯ")?;
+            let name = self.identifier("После СПАСАЙСЯ ожидалось имя переменной ошибки")?;
             self.require_line_end()?;
             let handler = self.block(&[TokenKind::End])?;
-            self.consume(&TokenKind::End, "Expected КОНЕЦ after СПАСАЙСЯ")?;
+            self.consume(&TokenKind::End, "После СПАСАЙСЯ ожидалось КОНЕЦ")?;
             return Ok(StmtKind::Try {
                 body,
                 name,
@@ -294,10 +300,13 @@ impl Parser {
         }
         if matches!(self.peek().kind, TokenKind::Identifier(_)) {
             let saved = self.current;
-            let name = self.identifier("Expected variable")?;
+            let name = self.identifier("Ожидалось имя переменной")?;
             if self.take(&TokenKind::LeftBracket) {
                 let index = self.expression()?;
-                self.consume(&TokenKind::RightBracket, "Expected ']' after index")?;
+                self.consume(
+                    &TokenKind::RightBracket,
+                    "После индекса ожидалась закрывающая квадратная скобка",
+                )?;
                 if self.take(&TokenKind::Equal) {
                     return Ok(StmtKind::AssignIndex(name, index, self.expression()?));
                 }
@@ -317,7 +326,7 @@ impl Parser {
             body.push(self.statement()?);
             self.require_line_end()?;
             if self.current == before {
-                return Err(self.error("Parser made no progress"));
+                return Err(self.error("Не удалось разобрать инструкцию"));
             }
             self.skip_newlines();
         }
@@ -421,14 +430,20 @@ impl Parser {
                         }
                     }
                 }
-                self.consume(&TokenKind::RightParen, "Expected ')' after arguments")?;
+                self.consume(
+                    &TokenKind::RightParen,
+                    "После аргументов ожидалась закрывающая скобка",
+                )?;
                 expr = Expr::Call {
                     callee: Box::new(expr),
                     args,
                 };
             } else if self.take(&TokenKind::LeftBracket) {
                 let index = self.expression()?;
-                self.consume(&TokenKind::RightBracket, "Expected ']' after index")?;
+                self.consume(
+                    &TokenKind::RightBracket,
+                    "После индекса ожидалась закрывающая квадратная скобка",
+                )?;
                 expr = Expr::Index {
                     array: Box::new(expr),
                     index: Box::new(index),
@@ -444,7 +459,7 @@ impl Parser {
         Ok(match token.kind {
             TokenKind::Number(s) => {
                 Expr::Literal(Literal::Number(s.parse().map_err(|_| ParseError {
-                    message: "Invalid number".into(),
+                    message: "Некорректное числовое значение".into(),
                     line: token.line,
                     column: token.column,
                 })?))
@@ -453,10 +468,21 @@ impl Parser {
             TokenKind::True => Expr::Literal(Literal::Boolean(true)),
             TokenKind::False => Expr::Literal(Literal::Boolean(false)),
             TokenKind::Null => Expr::Literal(Literal::Null),
-            TokenKind::Identifier(name) => Expr::Variable(name),
+            TokenKind::Identifier(name) => Expr::Located {
+                expression: Box::new(Expr::Variable(name)),
+                span: SourceSpan {
+                    start: token.span.start,
+                    end: token.span.end,
+                    line: token.line,
+                    column: token.column,
+                },
+            },
             TokenKind::LeftParen => {
                 let e = self.expression()?;
-                self.consume(&TokenKind::RightParen, "Expected ')' after expression")?;
+                self.consume(
+                    &TokenKind::RightParen,
+                    "После выражения ожидалась закрывающая скобка",
+                )?;
                 e
             }
             TokenKind::LeftBracket => {
@@ -469,12 +495,15 @@ impl Parser {
                         }
                     }
                 }
-                self.consume(&TokenKind::RightBracket, "Expected ']' after array")?;
+                self.consume(
+                    &TokenKind::RightBracket,
+                    "После элементов массива ожидалась закрывающая квадратная скобка",
+                )?;
                 Expr::Array(items)
             }
             _ => {
                 return Err(ParseError {
-                    message: "Expected expression".into(),
+                    message: "Ожидалось выражение".into(),
                     line: token.line,
                     column: token.column,
                 });
@@ -503,7 +532,7 @@ impl Parser {
         {
             Ok(())
         } else {
-            Err(self.error("Expected end of statement"))
+            Err(self.error("Ожидался конец инструкции или перенос строки"))
         }
     }
     fn at_line_end(&self) -> bool {

@@ -1454,16 +1454,15 @@ impl Studio {
                         );
                         if response.clicked() {
                             self.selected = Some(path.clone());
-                            if *is_dir {
-                                if !self.collapsed_directories.remove(path) {
-                                    self.collapsed_directories.insert(path.clone());
-                                }
+                            if *is_dir && !self.collapsed_directories.remove(path) {
+                                self.collapsed_directories.insert(path.clone());
                             }
                         }
-                        if response.double_clicked() {
-                            if !*is_dir && path.extension().is_none_or(|ext| ext != "hbc") {
-                                self.open_file(path.clone());
-                            }
+                        if response.double_clicked()
+                            && !*is_dir
+                            && path.extension().is_none_or(|ext| ext != "hbc")
+                        {
+                            self.open_file(path.clone());
                         }
                         response.context_menu(|ui| {
                             if *is_dir {
@@ -2673,7 +2672,7 @@ impl eframe::App for Studio {
                                             index += indentation.chars().count();
                                         }
                                     }
-                                    if index != cursor.primary.index.into() {
+                                    if index != usize::from(cursor.primary.index) {
                                         editor.state.cursor.set_char_range(Some(
                                             egui::text::CCursorRange::one(
                                                 egui::text::CCursor::new(index),
@@ -3044,11 +3043,11 @@ impl eframe::App for Studio {
                     });
                 });
             if goto {
-                if let Ok(line) = self.goto_line_input.parse::<usize>() {
-                    if let Some(doc) = self.document() {
-                        self.pending_goto = Some((doc.path.clone(), line.max(1), 1));
-                        self.pending_selection = 0;
-                    }
+                if let Ok(line) = self.goto_line_input.parse::<usize>()
+                    && let Some(doc) = self.document()
+                {
+                    self.pending_goto = Some((doc.path.clone(), line.max(1), 1));
+                    self.pending_selection = 0;
                 }
                 self.goto_open = false;
             } else if cancel {

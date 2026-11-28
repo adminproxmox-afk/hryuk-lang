@@ -139,7 +139,7 @@ impl Lexer {
                 }
                 _ => {
                     return Err(LexError {
-                        message: format!("Unexpected character {c:?}"),
+                        message: format!("Неожиданный символ {c:?}"),
                         line,
                         column,
                     });
@@ -176,7 +176,7 @@ impl Lexer {
                         '\\' => '\\',
                         other => {
                             return Err(LexError {
-                                message: format!("Unknown escape sequence \\{other}"),
+                                message: format!("Неизвестная escape-последовательность \\{other}"),
                                 line: self.line,
                                 column: self.column - 1,
                             });

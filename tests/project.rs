@@ -37,6 +37,11 @@ fn project_init_build_and_run_work_end_to_end() {
     );
     let manifest = fs::read_to_string(temp.0.join("hryuk.toml")).unwrap();
     assert!(manifest.contains("entry = \"src/main.hryk\""));
+    assert!(temp.0.join("README.md").is_file());
+    assert_eq!(
+        fs::read_to_string(temp.0.join(".gitignore")).unwrap(),
+        "/target/\n"
+    );
 
     let build = Command::new(cli)
         .arg("build")
@@ -82,6 +87,17 @@ fn project_init_build_and_run_work_end_to_end() {
 }
 
 #[test]
+fn init_does_not_overwrite_existing_scaffold_files() {
+    let temp = Temp::new();
+    let readme = temp.0.join("README.md");
+    fs::write(&readme, "keep my notes\n").unwrap();
+    let error = hryuk::project::init(&temp.0).unwrap_err();
+    assert!(error.contains("README.md"));
+    assert_eq!(fs::read_to_string(readme).unwrap(), "keep my notes\n");
+    assert!(!temp.0.join("hryuk.toml").exists());
+}
+
+#[test]
 fn manifest_rejects_paths_that_escape_the_project() {
     let manifest =
         "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nentry = \"../outside.hryk\"\n";
@@ -116,4 +132,21 @@ fn project_imports_relative_modules_once_and_reports_cycles() {
     fs::write(source.join("lib/math.hryk"), "ИМПОРТ \"../main.hryk\"\n").unwrap();
     let error = hryuk::project::build(&temp.0).unwrap_err();
     assert!(error.contains("цикл импорта"), "{error}");
+}
+
+#[test]
+fn language_service_loader_uses_unsaved_entry_text_and_imports() {
+    let temp = Temp::new();
+    let entry = temp.0.join("main.hryk");
+    fs::write(&entry, "КРИК \"сохранённый\"\n").unwrap();
+    fs::write(
+        temp.0.join("lib.hryk"),
+        "ФУНКЦИЯ ответ()\nВЕРНИ \"из модуля\"\nКОНЕЦ\n",
+    )
+    .unwrap();
+    let ast =
+        hryuk::project::load_source_with_override(&entry, "ИМПОРТ \"lib.hryk\"\nКРИК ответ()\n")
+            .unwrap();
+    let bytecode = hryuk::Compiler::compile(&ast).unwrap();
+    assert_eq!(hryuk::Vm::new(bytecode).run().unwrap(), ["из модуля"]);
 }
