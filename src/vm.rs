@@ -131,6 +131,7 @@ pub struct Vm {
     span: (usize, usize),
     source: Option<std::path::PathBuf>,
     console: Option<ConsoleIo>,
+    stream_output: bool,
     cancel: Option<Arc<AtomicBool>>,
 }
 struct ConsoleIo {
@@ -165,6 +166,7 @@ impl Vm {
             span: (0, 0),
             source: None,
             console: None,
+            stream_output: false,
             cancel: None,
         }
     }
@@ -174,6 +176,13 @@ impl Vm {
         let f = self.bytecode.functions[self.bytecode.main].clone();
         self.execute(&f, self.globals.clone(), true)?;
         Ok(self.output.clone())
+    }
+    /// Runs bytecode with stdout output visible before subsequent console input.
+    pub fn run_terminal(&mut self) -> Result<Vec<String>, VmError> {
+        self.stream_output = true;
+        let result = self.run();
+        self.stream_output = false;
+        result
     }
     pub fn run_with_console(
         &mut self,
@@ -266,6 +275,9 @@ impl Vm {
                         let line = pop(&mut s, self)?.to_string();
                         if let Some(console) = &self.console {
                             let _ = console.output_tx.send(line.clone());
+                        } else if self.stream_output {
+                            println!("{line}");
+                            io::stdout().flush().ok();
                         }
                         self.output.push(line);
                     }

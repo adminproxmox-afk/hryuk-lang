@@ -84,13 +84,8 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
-                return match Vm::new(bytecode).run() {
-                    Ok(lines) => {
-                        for line in lines {
-                            println!("{line}");
-                        }
-                        ExitCode::SUCCESS
-                    }
+                return match Vm::new(bytecode).run_terminal() {
+                    Ok(_) => ExitCode::SUCCESS,
                     Err(e) => {
                         print_vm_diagnostic(&e.to_string(), e.source.as_deref());
                         ExitCode::FAILURE
@@ -116,13 +111,8 @@ fn main() -> ExitCode {
                     print!("{}", disassemble(&bytecode));
                     return ExitCode::SUCCESS;
                 }
-                return match Vm::new(bytecode).run() {
-                    Ok(lines) => {
-                        for line in lines {
-                            println!("{line}");
-                        }
-                        ExitCode::SUCCESS
-                    }
+                return match Vm::new(bytecode).run_terminal() {
+                    Ok(_) => ExitCode::SUCCESS,
                     Err(e) => {
                         print_vm_diagnostic(&e.to_string(), e.source.as_deref());
                         ExitCode::FAILURE
@@ -237,14 +227,9 @@ fn main() -> ExitCode {
                 },
                 _ => match program.expect("run command loads a program") {
                     Ok(ast) => {
-                        let mut interpreter = Interpreter::new();
+                        let mut interpreter = Interpreter::new_console();
                         match interpreter.interpret(&ast) {
-                            Ok(lines) => {
-                                for line in lines {
-                                    println!("{line}");
-                                }
-                                ExitCode::SUCCESS
-                            }
+                            Ok(_) => ExitCode::SUCCESS,
                             Err(e) => {
                                 let diagnostic_source = e
                                     .source

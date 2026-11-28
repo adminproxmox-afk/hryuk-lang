@@ -159,6 +159,7 @@ pub struct Interpreter {
     globals: Env,
     environments: EnvironmentRegistry,
     output: Vec<String>,
+    stream_output: bool,
     steps: u64,
     current_line: usize,
     current_column: usize,
@@ -182,6 +183,7 @@ impl Interpreter {
             globals,
             environments,
             output: Vec::new(),
+            stream_output: false,
             steps: 0,
             current_line: 1,
             current_column: 1,
@@ -189,6 +191,12 @@ impl Interpreter {
             current_source: None,
             call_depth: 0,
         }
+    }
+    /// Creates an interpreter that prints each `КРИК` before waiting for later input.
+    pub fn new_console() -> Self {
+        let mut interpreter = Self::new();
+        interpreter.stream_output = true;
+        interpreter
     }
     pub fn interpret(&mut self, statements: &[Stmt]) -> Result<Vec<String>, RuntimeError> {
         self.output.clear();
@@ -234,7 +242,12 @@ impl Interpreter {
         match &s.kind {
             StmtKind::Print(x) => {
                 let v = self.eval(x, e)?;
-                self.output.push(v.to_string());
+                let line = v.to_string();
+                if self.stream_output {
+                    println!("{line}");
+                    io::stdout().flush().ok();
+                }
+                self.output.push(line);
                 Ok(Flow::Normal)
             }
             StmtKind::Let(n, x) => {
